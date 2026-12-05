@@ -1,0 +1,47 @@
+# Qwen4-35B-A3B W8A8 (ModelSlim / AscendV1) — msmodelslim 26.1.0
+# Recipe mirrors the verified Qwen3.8-Flash-Next (same Qwen4Exp arch family) best practice:
+# quantize nn.Linear of routed experts + dense/attention projections, keep GDN(linear_attn),
+# hyper-connection, shared_expert, PLE/Engram(ngram), router gate, MTP and vision in BF16.
+apiversion: modelslim_v1
+metadata:
+  config_id: qwen4_35b_a3b_w8a8
+  label:
+    w_bit: 8
+    a_bit: 8
+    is_sparse: false
+    kv_cache: false
+spec:
+  runner: auto
+  prior: []
+  process:
+    - type: linear_quant
+      qconfig:
+        act:
+          scope: per_token
+          dtype: int8
+          symmetric: true
+          method: minmax
+        weight:
+          scope: per_channel
+          dtype: int8
+          symmetric: true
+          method: minmax
+      include:
+        - '*'
+      exclude:
+        - '*.ple.*'
+        - '*attn_hyper_connection*'
+        - '*mlp_hyper_connection*'
+        - '*hyper_connection_mixer*'
+        - '*shared_expert*'
+        - '*shared_expert_gate*'
+        - '*linear_attn*'
+        - '*mlp.gate'
+        - 'mtp*'
+        - '*visual*'
+        - 'lm_head'
+        - '*embed_tokens*'
+  save:
+    - type: ascendv1_saver
+      part_file_size: 4
+  dataset: /workspace/deploy/qwen4_calib_cn48.jsonl

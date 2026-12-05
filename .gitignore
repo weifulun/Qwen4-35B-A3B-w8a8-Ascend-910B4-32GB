@@ -1,0 +1,6 @@
+*.log
+cache/
+prof/
+export/
+*.safetensors
+*.whl

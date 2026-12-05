@@ -489,7 +489,7 @@ docker restart qwen4-35b-a3b-w8a8      # 首次 35-55 分钟（34 组静态内�
 | 3 | `Super kernel generation requires static kernel to be enabled` | 只开了 super | 两个 flag **成对**开，且都在 `ascend_compilation_config` 内 |
 | 4 | `pydantic ValidationError: enable_super_kernel Unexpected keyword argument` | 把 flag 放到了 additional-config 顶层 | 放进 `ascend_compilation_config` |
 | 5 | `ValueError: too many values to unpack (expected 10)`（崩在 graph 捕获 / `npu_fx_compiler.py`） | **改了被 trace 的代码后 `torch_compile_cache` 复用了不匹配 artifact** | 重启前 `mv cache/vllm/torch_compile_cache ...stale_HHMM`，再重建容器（全量重编 ~10min） |
-| 6 | `NPU out of memory. Tried to allocate ... GiB`（KV 分配期） | `max-model-len` 过大（如 1M）+ KV 池 + 额外 draft KV | 降 `MAX_MODEL_LEN`（1048576 够用），或降 `MAX_NUM_SEQS` |
+| 6 | `NPU out of memory. Tried to allocate ... GiB`（KV 分配期） | `max-model-len` 过大 + KV 池 + 额外 draft KV | 降 `MAX_MODEL_LEN`（如 262144 / 131072）或降 `MAX_NUM_SEQS` |
 | 7 | 首次启动 `torch.OutOfMemoryError` 但显存看起来没满 | `PYTORCH_NPU_ALLOC_CONF` 未设 | `expandable_segments:True` |
 | 8 | 服务起来但 health 一直 000，日志停在编译 | 静态内核在编译（正常） | 等；`VLLM_ENGINE_READY_TIMEOUT_S` 必须 ≥7200 |
 | 9 | 单流数字忽高忽低（如 54.9 vs 65.3） | ACL graph 按 batch size 抓取，**预热未走完** | 固定纪律：**起服 → warmup×2 → 测 2 轮取第二轮** |

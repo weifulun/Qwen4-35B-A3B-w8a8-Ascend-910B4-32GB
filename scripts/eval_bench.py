@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Accuracy harness for Qwen4-35B-A3B: GSM8K + GPQA-diamond over OpenAI-compatible API.
+"""Accuracy harness for Qwen4-35B-A3B: GSM8K over OpenAI-compatible API.
 
 stdlib only. Deterministic sampling. Threaded concurrency.
 Usage:

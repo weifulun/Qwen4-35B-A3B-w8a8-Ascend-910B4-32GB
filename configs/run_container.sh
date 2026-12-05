@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # container for the W8A8 service
 set -euo pipefail
-IMAGE="${IMAGE:-quay.io/ascend/vllm-ascend:v0.32.0rc1-pgo}"
+IMAGE="${IMAGE:-quay.io/ascend/vllm-ascend:v0.32.0rc1}"
 NAME="${NAME:-qwen4-35b-a3b-w8a8}"
 docker rm -f "$NAME" 2>/dev/null || true
 DEVICES=()

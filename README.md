@@ -1,6 +1,6 @@
 # 从干净 v0.32.0rc1 拉起 Qwen4-35B-A3B（W8A8）服务 —— 指导文档
 
-> 目标读者：拿到一台 8×910B4 与干净镜像 `quay.io/ascend/vllm-ascend:v0.32.0rc1-pgo`，从零把本服务拉起的人。
+> 目标读者：拿到一台 8×910B4 与干净镜像 `quay.io/ascend/vllm-ascend:v0.32.0rc1`，从零把本服务拉起的人。
 > 本文所有命令、参数、数值均来自 8×910B4 真机生产实测（2026-12），非推测。
 > `<NODE_IP>` / `<SSH_PASSWORD>` 等为占位符，请按本机实际情况替换。
 
@@ -49,13 +49,11 @@
 | c16 | **831.8 ~ 841.7** | 739.7 | +13~14% |
 
 > 区间来自多轮测量：c1 与 8K c16 复现性良好（±1–6%），**4K c16 波动可达 ±8%**，单轮不足以下结论。
-
 ### 精度（量化合格线）
 
 | 数据集 | BF16 | W8A8 | 结论 |
 |---|---|---|---|
 | GSM8K 全量 1319 题 | 96.74% | **96.66%** | 与 BF16 等价 |
-| GPQA-diamond 198 题（max_tokens 4096） | 64.65% | **67.17%** | 不降反升（噪声内） |
 
 ### 投机解码（MTP）
 
@@ -139,10 +137,9 @@
 | 项 | 值 |
 |---|---|
 | 硬件 | 8 × Ascend 910B4 32GB（硬件 profile = **A2**） |
-| 宿主 CANN | 8.1.RC2 或 8.3.RC2（实测两种均可）；**容器内自带 CANN 9.2.1**，以容器内为准 |
 | 宿主驱动 | 25.5.1，firmware 7.8.0.6.201 |
-| 镜像 | `quay.io/ascend/vllm-ascend:v0.32.0rc1-pgo`（镜像 ID `3085b4d00c6a`） |
-| 容器内 | vLLM 0.32.0 · vllm-ascend 0.32.0rc1(+pgo) · torch_npu 2.10.0.post7 · transformers 5.19.0 · CANN 9.2.1 |
+| 镜像 | `quay.io/ascend/vllm-ascend:v0.32.0rc1` |
+| 容器内（含 CANN） | vLLM 0.32.0 · vllm-ascend 0.32.0rc1 · torch_npu 2.10.0.post7 · transformers 5.19.0 · CANN 9.2.1 |
 | 宿主必须挂进容器 | `/usr/local/Ascend/driver`、`/usr/local/dcmi`、`/usr/local/bin/npu-smi` |
 
 > **A2 能力位提醒**：`HardwareCapability.CANN_MEGAMOE == False`。所以 `enable_fused_mc2=2`（MegaMoE）在 A2 上会**静默回退**到 `dispatch_ffn_combine`，无收益（910C/A3-A5 才有此能力位）。
@@ -290,7 +287,6 @@ docker exec -w /workspace/deploy q4quant bash -lc "msmodelslim quant \
 | 数据集 | BF16 | W8A8 |
 |---|---|---|
 | GSM8K 全量 1319 | 96.74%（1276） | **96.66%（1275）** |
-| GPQA-diamond 198 | 64.65% | 67.17%（max_tokens 4096；2048 会截断 89/198） |
 
 ⇒ **W8A8 与 BF16 精度等价**，是这条量化配方的合格线。
 
@@ -334,7 +330,7 @@ docker exec -w /workspace/deploy q4quant bash -lc "msmodelslim quant \
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-IMAGE="${IMAGE:-quay.io/ascend/vllm-ascend:v0.32.0rc1-pgo}"
+IMAGE="${IMAGE:-quay.io/ascend/vllm-ascend:v0.32.0rc1}"
 NAME="${NAME:-qwen4-35b-a3b-w8a8}"
 docker rm -f "$NAME" 2>/dev/null || true
 DEVICES=(); for i in 0 1 2 3 4 5 6 7; do DEVICES+=(--device "/dev/davinci$i"); done

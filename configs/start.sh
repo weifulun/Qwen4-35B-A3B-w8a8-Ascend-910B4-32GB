@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qwen4-35B-A3B W8A8 (ModelSlim) on 8x910B4 / vllm-ascend v0.32.0rc1-pgo
+# Qwen4-35B-A3B W8A8 (ModelSlim) on 8x910B4 / vllm-ascend v0.32.0rc1
 set -eo pipefail
 DEPLOY_DIR=/workspace/deploy
 [ -f "$DEPLOY_DIR/model.env" ] && source "$DEPLOY_DIR/model.env"

@@ -6,9 +6,8 @@
 - **速度态** —— 单流解码最快；
 - **容量态** —— 速度态 + **QSA DVA 分层 KV**（L1 HBM BF16 热层 + L2 Host DRAM WHT-4bit 压缩层），KV 容量 **5.38×1M**、32×131K 并发。
 
-> 完整复现步骤见 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**；配置/补丁/脚本在 [`v0.34.0rc/`](v0.34.0rc/)；
+> 完整复现步骤见 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**；配置/补丁/脚本在 [`v0.34.0rc/`](v0.34.0rc/)
 > 外部仓库引用与许可声明见 [`v0.34.0rc/THIRD_PARTY_NOTICES.md`](v0.34.0rc/THIRD_PARTY_NOTICES.md)；
-> 历史 v0.32.0rc1 指南保留在 [`v0.32.0rc1/README.md`](v0.32.0rc1/README.md)。
 
 ---
 

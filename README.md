@@ -109,6 +109,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 ## 快速开始
 1. 读 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**（前置 → 速度态 → 容量态 → 验证 → 回滚 → 否证清单）。
 2. 用 [`v0.34.0rc/configs/`](v0.34.0rc/configs/) 的 `start.sh` / `model.env.example` / `run_container.sh`（**IP 已脱敏为示例占位符**）；
+   W8A8 权重的**量化配方**（msmodelslim 26.1.0 + adapter：`qwen4_w8a8.yaml` 等）见 [`v0.34.0rc/quantization/`](v0.34.0rc/quantization/)；
    [`v0.34.0rc/patches/`](v0.34.0rc/patches/) 是 12+1 个补丁脚本；[`v0.34.0rc/scripts/`](v0.34.0rc/scripts/) 是 bench / eval / smoke / 长上下文 / DVA 切换工具。
 3. 改任何源码或配置后清 `torch_compile_cache` 再重启（否则编译缓存错配）；`available KV` 复算 `HBM_BLOCKS`（禁填 99999）。
 

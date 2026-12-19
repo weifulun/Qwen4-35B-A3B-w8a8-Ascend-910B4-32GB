@@ -55,6 +55,7 @@
 - `Qwen4-35B-A3B` W8A8（ModelSlim 量化，含 MTP 投机头与 `quant_model_description.json`），目录挂到容器 `/workspace/Qwen4-35B-A3B-w8a8-mtp`。
 - 本指南假定 `<MODEL_DIR>` 下存在 `config.json`（`architectures` 含 Qwen4Exp*）、`quant_model_description.json`、20 个权重分片与 MTP 权重。
 - **注意**：不要把 `GPU_MEM_UTIL` 调到 0.94 之类；本环境 KV 池在 `util 0.88` 下已接近满（见 §4）。
+- **W8A8 权重的量化配方**（msmodelslim 26.1.0 + 自写 Qwen4 adapter）：见 [`quantization/README.md`](quantization/README.md) —— `qwen4_w8a8.yaml`（W8A8_DYNAMIC：act per_token int8 / weight per_channel int8；exclude 12 条：GDN/HC/shared_expert/router/MTP/visual/lm_head/embed/PLE）+ `qwen4_adapter.py` + `merge_missing.py`/`normalize_parts.py`；实测量化 9 分 02 秒，GSM8K 全量 BF16 96.74% vs W8A8 96.66%。
 
 ### 1.4 部署目录
 ```

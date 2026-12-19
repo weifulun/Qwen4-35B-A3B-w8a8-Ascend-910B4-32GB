@@ -104,10 +104,11 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 ## 版本指纹与硬件
 - 镜像：`quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler`（openEuler 24.03 SP4 / glibc 2.38 / Python 3.12.13 / torch 2.10.0 / torch_npu 2.10.0.post7 / vLLM 0.34.0 / vllm-ascend 0.34.0rc1 / CANN 9.3.0.P257）；PGO 版 `…-pgo`（libpython md5 `33d883bcc7210ea8ca34329f1c2f70f6`）。
 - HDK：26.2.RC1（driver 26.2.rc1 / firmware 9.2.0.2.200）。
-- 模型：Qwen4-35B-A3B W8A8 ModelSlim + MTP 头；1M 上下文。
+- 模型：Qwen4-35B-A3B W8A8 ModelSlim + **12-07 更新版新 MTP 头**（`quant_model_weights-00020-of-00020.safetensors` md5 `a58fa4744df41e612701ab38c66a9189`；旧头 md5 `5757d6f5…` 会使 AL 2.7、code/chat 慢 ~28%/17%）；1M 上下文。
 
 ## 快速开始
-1. 读 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**（前置 → 速度态 → 容量态 → 验证 → 回滚 → 否证清单）。
+1. 读 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**（前置 → 速度态 → 容量态 → 验证 → 回滚 → 否证清单）；
+   或直接 **一键部署**：`bash v0.34.0rc/deploy.sh --mode speed --ip <HOST_IP> --nic <NIC>` / `--mode capacity --qsa-src ./qwen4-ascend-dva-kv ...`。
 2. 用 [`v0.34.0rc/configs/`](v0.34.0rc/configs/) 的 `start.sh` / `model.env.example` / `run_container.sh`（**IP 已脱敏为示例占位符**）；
    W8A8 权重的**量化配方**（msmodelslim 26.1.0 + adapter：`qwen4_w8a8.yaml` 等）见 [`v0.34.0rc/quantization/`](v0.34.0rc/quantization/)；
    [`v0.34.0rc/patches/`](v0.34.0rc/patches/) 是 12+1 个补丁脚本；[`v0.34.0rc/scripts/`](v0.34.0rc/scripts/) 是 bench / eval / smoke / 长上下文 / DVA 切换工具。

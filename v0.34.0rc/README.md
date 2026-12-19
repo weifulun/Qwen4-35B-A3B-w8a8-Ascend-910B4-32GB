@@ -37,6 +37,33 @@
 
 ---
 
+## 0.5 一键部署脚本（`deploy.sh`）
+
+本目录提供**一键部署脚本** [`deploy.sh`](deploy.sh)（在宿主以 root 运行；需 docker + 8×`/dev/davinci*`）：
+
+```bash
+# 速度态（默认用 PGO 镜像；--image 可改）
+bash deploy.sh --mode speed --ip <HOST_IP> --nic <NIC>
+
+# 容量态：先准备上游 DVA 仓库，再一键起（会设 hugepages、起容器、装 DVA、清 cache、重启、校验）
+git clone https://github.com/ShabbyWhineYear/qwen4-ascend-dva-kv.git
+git -C qwen4-ascend-dva-kv checkout 1df3094b6993
+bash deploy.sh --mode capacity --qsa-src ./qwen4-ascend-dva-kv --ip <HOST_IP> --nic <NIC>
+```
+
+它做的事（与 §2/§3 手工步骤等价）：
+1. 把 `configs/<mode>/` + `patches/*.py` + `scripts/*.py` 拷到 `--deploy-dir`（默认 `/data/qwen4-034-deploy`），并替换 `LOCAL_IP`/`NIC_NAME`/`PORT`；
+2. 容量态：按 `--dva-gb` 设 `vm.nr_hugepages`（17 → 70656；8 → 33792）并持久化；校验 `--qsa-src`；
+3. 起容器（`run_container.sh`；已有容器则 `docker restart`），**等待 health 200**（首次启动编译 custom ops，可达 10–15 分钟）；
+4. 容量态：`docker cp` 上游仓库 → `/opt/qsa_dva` → `build_kernels.sh ascend910b4` → `apply_dflash2_phase1.py --ops all`（C3→DVA→C3）→ `install_hooks.py`（`QWEN4_QSA_SKIP_FRAMEWORK_PATCHES=1`，装 hooks+shim）→ 清 `torch_compile_cache` → `docker restart`（**不重建容器**）→ 再等 health；
+5. 打印 metrics 校验（`kv_cache_size_tokens` / `kv_cache_max_concurrency` / `num_gpu_blocks` / `mamba_ssm_cache_dtype`）；`--do-smoke` 可加跑 smoke。
+
+常用选项：`--image`（默认 `quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler-pgo`）、`--model-host`、`--deploy-dir`、`--name`、`--port`、`--dva-gb`、`--hbm-blocks`、`--kv-mode`、`--skip-hugepages`、`--skip-build`、`--recreate`（会删容器——容量态下会丢失容器内 DVA 安装，慎用）。`bash deploy.sh --help` 看全部。
+
+> 注意：容量态安装 DVA 是**容器内**操作（`/opt/qsa_dva`、hooks、shim、源补丁都在容器的可写层）→ 之后一律用 `docker restart`，**不要 `docker rm`/重建容器**（否则需重装 DVA）。`--recreate` 仅用于速度态或重来。
+
+---
+
 ## 1. 前置条件
 
 ### 1.1 硬件 / 宿主
@@ -47,7 +74,7 @@
 ### 1.2 软件镜像
 - 镜像：`quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler`（国内可用镜像如 `quay.nju.edu.cn/ascend/vllm-ascend:v0.34.0rc1-openeuler`，内容相同）。
   - 内含：openEuler 24.03 SP4（glibc 2.38）、Python 3.12.13、torch 2.10.0、torch_npu 2.10.0.post7、vLLM 0.34.0、vllm-ascend 0.34.0rc1、CANN 9.3.0.P257。
-- 驱动/固件（HDK）：实测使用 HDK **26.2.RC1**（driver 26.2.rc1 / firmware 9.2.0.2.200）；原机旧 HDK 亦可跑（只见噪声级差异）。
+- 驱动/固件（HDK）：实测使用 HDK **26.2.RC1**（driver 26.2.rc1 / firmware 9.2.0.2.200）。110 独立复现时从 25.5.1/7.8.0.6.201 升级到 26.2.RC1 后 warm bench 基本不变（code 130.4→130.9）→ HDK 不是解码慢的主因（见下「MTP 头版本」）；仍建议与实测环境一致。
 - **PGO 镜像（推荐，与速度态一致）**：把 CPython 3.12.13 用 PGO+LTO 编译后的 `libpython3.12.so.1.0`
   覆盖进基础镜像（见 §2.2），做成 `...:v0.34.0rc1-openeuler-pgo`。实测 step −1.78%、TTFT −39~42%。
 
@@ -55,6 +82,8 @@
 - `Qwen4-35B-A3B` W8A8（ModelSlim 量化，含 MTP 投机头与 `quant_model_description.json`），目录挂到容器 `/workspace/Qwen4-35B-A3B-w8a8-mtp`。
 - 本指南假定 `<MODEL_DIR>` 下存在 `config.json`（`architectures` 含 Qwen4Exp*）、`quant_model_description.json`、20 个权重分片与 MTP 权重。
 - **注意**：不要把 `GPU_MEM_UTIL` 调到 0.94 之类；本环境 KV 池在 `util 0.88` 下已接近满（见 §4）。
+- **⚠ MTP 头版本（关键！）**：`quant_model_weights-00020-of-00020.safetensors` 必须是 **12-07 更新版新 MTP 头**（md5 `a58fa4744df41e612701ab38c66a9189`，size 2,045,649,840）。若 md5 `5757d6f5…` / size 2,045,649,864 则是旧 MTP 头 → MTP 接受率 AL 掉到 ~2.7（新头 ~3.9），code 单流 130 vs 184、chat 115 vs 142（实测 110 独立复现时踩到：容量 KV/GSM/needle 全部一致，仅 decode 慢）。
+  核对命令：`md5sum <model_dir>/quant_model_weights-00020-of-00020.safetensors`。
 - **W8A8 权重的量化配方**（msmodelslim 26.1.0 + 自写 Qwen4 adapter）：见 [`quantization/README.md`](quantization/README.md) —— `qwen4_w8a8.yaml`（W8A8_DYNAMIC：act per_token int8 / weight per_channel int8；exclude 12 条：GDN/HC/shared_expert/router/MTP/visual/lm_head/embed/PLE）+ `qwen4_adapter.py` + `merge_missing.py`/`normalize_parts.py`；实测量化 9 分 02 秒，GSM8K 全量 BF16 96.74% vs W8A8 96.66%。
 
 ### 1.4 部署目录
@@ -183,10 +212,33 @@ docker cp /tmp/qwen4-ascend-dva-kv qwen4-35b-a3b-w8a8:/opt/qsa_dva
 docker exec qwen4-35b-a3b-w8a8 bash -lc 'python3 /opt/qsa_dva/scripts/build_kernels.sh ascend910b4'
 # 注：upstream 仓库 prebuilt/ 亦带 6 款 910B SoC 的预编译 .so；CANN 在镜像内
 ```
-3. **打上游 15 个源补丁 + 安装 hooks / shim**（上游脚本 `scripts/install_hooks.py` 会做：patch hooks 注入、`libmf_hybm_accoffload.so` shim 安装（原文件在镜像里是 0 字节，必须先装 shim）、调用 `apply_qwen4_opt_patches.py`）。
-   **注意与我们的 C3 顺序兼容**：上游 patch #1 也改 `qwen4_exp/amd/model.py` 的 `_mtp_hidden_buffer[...].copy_(...)` 行（与我们 C3 同位置）。
-   步骤必须是：**先 revert C3 → 打上游 15 补丁 → 再 apply C3**（否则 C3 会与上游 patch 冲突/覆盖）。
-   上游 `apply_qwen4_opt_patches.py` 已在 vllm-ascend v0.34.0rc1 上验证；执行后可用 `--status` 或看容器日志确认。
+3. **打上游 15 个源补丁 + 安装 hooks / shim**（**必须在容器里做**；注意与我们的 C3 顺序兼容——上游 patch #1 也改 `qwen4_exp/amd/model.py` 的 `_mtp_hidden_buffer[...].copy_(...)` 行，与我们 C3 同位置 → 先 revert C3 → 打上游 15 补丁 → 再 apply C3；本仓库的 `scripts/apply_dflash2_phase1.py --ops all` 已按此顺序封装）：
+```bash
+# 1) 上游仓库 -> 容器 /opt/qsa_dva
+docker exec qwen4-35b-a3b-w8a8 bash -lc 'rm -rf /opt/qsa_dva && mkdir -p /opt/qsa_dva'
+docker cp /tmp/qwen4-ascend-dva-kv/. qwen4-35b-a3b-w8a8:/opt/qsa_dva
+
+# 2) 编译内核（ascend910b4）+ 生成 shim（约 1m20s；upstream prebuilt/ 也有预编译）
+docker exec qwen4-35b-a3b-w8a8 bash -lc 'cd /opt/qsa_dva && bash scripts/build_kernels.sh ascend910b4'
+
+# 3) 15 个源补丁（C3 -> DVA -> C3 顺序；wrapper 见 scripts/apply_dflash2_phase1.py）
+docker exec \
+  -e Q4_WS=/vllm-workspace \
+  -e Q4_C3_SCRIPT=/workspace/deploy/apply_c3_mtp_hidden_copy.py \
+  -e DVA_PATCH_SCRIPT=/opt/qsa_dva/scripts/apply_qwen4_opt_patches.py \
+  qwen4-35b-a3b-w8a8 \
+  python3 /workspace/deploy/apply_dflash2_phase1.py --ops all \
+    --patch-script /opt/qsa_dva/scripts/apply_qwen4_opt_patches.py --apply
+
+# 4) hooks + memfabric shim（跳过框架补丁：上面已打）
+docker exec -e QWEN4_QSA_SKIP_FRAMEWORK_PATCHES=1 qwen4-35b-a3b-w8a8 \
+  python3 /opt/qsa_dva/scripts/install_hooks.py
+
+# 5) 清 cache + restart（不要重建容器）
+docker exec qwen4-35b-a3b-w8a8 rm -rf /root/.cache/vllm/torch_compile_cache
+docker restart qwen4-35b-a3b-w8a8
+```
+   （校验：`apply_dflash2_phase1.py --status`；hook 文件 `patch/{platform,worker}/__init__.py` 各含 2 处 `qsa_dva_plugin.*`；`libmf_hybm_accoffload.so` 由 0B 变为 ~69,960B；manifest 在 `/vllm-workspace/.q4_dflash2_phase1`。）
 4. **宿主 hugepages**（DVA_GB=17/卡 → 8 rank × 17GiB = 136GiB + 2GiB 余量 = 138GiB = **70,656 个 2MB 页**）：
 ```bash
 sysctl -w vm.nr_hugepages=70656
@@ -278,6 +330,24 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 | vLLM / vllm-ascend | 0.34.0 / 0.34.0rc1 |
 | CANN / HDK | 9.3.0.P257 / 26.2.RC1（driver 26.2.rc1 / firmware 9.2.0.2.200） |
 | 模型 | Qwen4-35B-A3B W8A8 ModelSlim + MTP head；`MAX_MODEL_LEN=1048576`、`MAX_NUM_SEQS=32`、`BLOCK_SIZE=768`、`GPU_MEM_UTIL=0.88` |
+
+---
+
+## 5.1 独立复现记录（110 节点，2026-12-19）
+
+按本指南在**另一台 8×910B4 机器（110）从零独立复现容量态**（2026-12-19 15:34–17:11）：
+
+| 步骤 | 结果 |
+|---|---|
+| 基础环境（node109 执行） | 停旧容器 5 个 → 传 PGO 镜像（ID `2ec1f220d55e`）→ 拷 deploy/upstream repo → IP/NIC 改 110 → `vm.nr_hugepages=70656` → 首次 boot health 200（~15.5min；KV 1,475,523/1.41×） |
+| DVA 安装（dvakv 执行，§3.1 命令） | `/opt/qsa_dva` → `build_kernels.sh ascend910b4`（1m19s）→ `apply_dflash2_phase1.py --ops all`（C3→DVA→C3；markers aux=2/platform=5/cache=2/layernorm=1）→ `install_hooks.py`（skip patches；hooks 2 处、shim 69,960B）→ 清 cache → `docker restart`（不重建）→ health 200 |
+| 容量态 | **KV 5,639,008 tokens / 5.378×@1M / 7,502 blocks**（L1 800 + L2 6,702，L1 6.45GiB + L2 16.87GiB/card）；8 rank `offload_init ret=0 reserve 17GiB`；hugepages 70656/Free 1024；**与 109 完全一致** |
+| 质量/长上下文 | GSM8K 50/50；smoke PASS；needle 131K 10.42s PASS（109 10.43s）；ERROR/Traceback 0 |
+| **踩坑 1（已写入 §1.3）** | 110 模型目录是**旧 MTP shard20**（md5 `5757d6f5…`）→ AL 2.73（109 3.87）→ code 130/chat 115/essay 95；换 12-07 新 MTP 头（md5 `a58fa474…`）后 **AL 3.78、bench code 177.55 / chat 139.95 / essay 95.05 / c8 655.95** → 完全恢复（与 109 184.5/142.3/96.3/669 一致） |
+| **踩坑 2** | 期间把 110 HDK 从 25.5.1/7.8.0.6.201 升级到 26.2.RC1/9.2.0.2.200 → warm bench 不变（130.4→130.9）→ **HDK 不是解码慢主因**；旧 HDK 下定容量/质量/长上下文亦完全一致 |
+| 复现结论 | **容量态在 110 独立复现成功**（容量/质量/长上下文/吞吐全通过）；关键前置 = 12 补丁 + C19/C20/ssm-bf16 + PGO 镜像 + **新 MTP 头** + DVA 安装（C3 顺序）+ hugepages 70656 |
+
+> 说明：110 的 5 个旧容器（mindie/mindspeed）为复现临时 `docker stop`（`restart policy=no`）；`--recreate`/`docker rm` 会丢容器内 DVA 安装，本指南一律用 `docker restart`。
 
 ---
 

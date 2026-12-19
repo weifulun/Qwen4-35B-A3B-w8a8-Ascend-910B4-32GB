@@ -1,0 +1,310 @@
+# Qwen4-35B-A3B (W8A8) on 8×Ascend 910B4 — vllm-ascend **v0.34.0rc1** 速度态 / 容量态 复现指南
+
+> 本目录给出在 `vllm-ascend v0.34.0rc1`（vLLM 0.34.0）上、单机 8×910B4 32GB（TP8 + EP8）拉起
+> `Qwen4-35B-A3B` W8A8（ModelSlim，含 MTP 头）服务的**两种形态**：
+>
+> - **速度态**（speed）：单流解码速度最优；
+> - **容量态**（capacity）：在速度态栈上叠加 **QSA DVA 分层 KV**（L1 HBM BF16 热层 + L2 Host DRAM WHT-4bit 压缩层），把 KV 容量扩到 5.38×1M、支持 32×131K 并发。
+>
+> 所有命令/参数/数字均为 8×910B4 真机实测（2026-12-19）。`<NODE_IP>` 等为占位符，请按本机实际替换。
+> **脱敏说明**：本文档及随附文件中的 IP（如 `192.0.2.10`）、网卡名（`eth0`）、主机名为 RFC 5737/示例占位符，**非任何真实环境地址**。
+
+---
+
+## 0. 结果速览（实测）
+
+硬件：单机 8×Ascend 910B4 32GB（A2），TP8 + EP8，W8A8 + MTP spec5，`MAX_MODEL_LEN=1048576`、`MAX_NUM_SEQS=32`、`BLOCK_SIZE=768`、`GPU_MEM_UTIL=0.88`。
+
+| 指标 | **速度态** | **容量态（DVA17/mode6）** |
+|---|---:|---:|
+| **KV 容量（tokens / @1M 并发）** | 1,475,523 / **1.407×** | **5,639,008 / 5.378×** |
+| KV blocks | 1,963 | 7,502（L1 800 + L2 6,702） |
+| HBM KV 占用/卡 | 17.30 GiB 总可用 | 11.67 GiB（L1 6.45 + r4/r5 + GDN） |
+| 单流 bench（512 tok，temp0，thinking off，r2–r6 中位） | essay **96.3–98.7** / code **184.5–185.05** / chat **142.3–142.6** tok/s | essay **95.0** / code **180.8** / chat **138.9** tok/s |
+| 并发 aggregate（c1 / c8 / c16 / c32） | 136.9 / 669.4 / 1,027.4 / 1,677 tok/s | 140.4 / 665.0 / 1,090.9 / 1,689.3 tok/s |
+| 投机接受长度 AL / step | 3.87 / 20.95 ms | 3.87–3.96（MTP5） |
+| GSM8K（50 题） | 49–50/50 | 49/50 |
+| GPQA-Diamond（198，thinking on，**不设 token 预算**，c8，temp0） | all-198 79.8%（158/198，20 个 1800s 超时）；**answered-only 88.8%（158/178）** | all-198 81.8%（162/198，12 个超时）；**answered-only 87.1%（162/186）** |
+| 长上下文 needle | 1M KV | 131K 10.4s / 262K 18.2–22.7s / **920K PASS（L2 内 needle@0.9）** / **4×161K PASS** |
+| 极限压测 | — | **2×920K PASS**（1.84M active tok，553s）；**32×131K PASS**（3.93M active tok ≈3.75×1M，314s） |
+| c8 soak | 12min 344/344 ok（477.1 tok/s） | 30min 768/768 ok（432.8 tok/s） |
+| prefill TTFT（稳态） | 44 0.13–0.14 / 106–219 0.13–0.16 / 359 0.146 / 1032 0.273 / 2716 0.30 / 7738 0.685 / 11663 0.828 / 29961 2.53 s | 44 0.159 / 359 0.66 / 2728 1.36–1.65 / 29961 2.92 s（≤4K 慢 4–6×） |
+
+> **200 tok/s 结论**：速度态 code 单流 185 tok/s（step 20.95ms）尚未达到 200（需 step ≈18.3ms）——Python 级优化已基本穷尽；
+> 进一步候选见文末「后续机会点」。
+
+---
+
+## 1. 前置条件
+
+### 1.1 硬件 / 宿主
+- 单机 **8× Ascend 910B4 32GB**（A2；910B1–B4 家族兼容），SSH root 或等价权限（`docker`、`sysctl`）。
+- CPU 192 核、内存 ≥256 GiB（**容量态需 ≥150 GiB 可用大页**，见 §3.4）、磁盘 ≥100 GiB（镜像约 24 GB + 权重 76 GB）。
+- 两模式**各需一台机器**（本指南记为「速度节点」「容量节点」）；同一台机也可先后切换，但不推荐并发混跑。
+
+### 1.2 软件镜像
+- 镜像：`quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler`（国内可用镜像如 `quay.nju.edu.cn/ascend/vllm-ascend:v0.34.0rc1-openeuler`，内容相同）。
+  - 内含：openEuler 24.03 SP4（glibc 2.38）、Python 3.12.13、torch 2.10.0、torch_npu 2.10.0.post7、vLLM 0.34.0、vllm-ascend 0.34.0rc1、CANN 9.3.0.P257。
+- 驱动/固件（HDK）：实测使用 HDK **26.2.RC1**（driver 26.2.rc1 / firmware 9.2.0.2.200）；原机旧 HDK 亦可跑（只见噪声级差异）。
+- **PGO 镜像（推荐，与速度态一致）**：把 CPython 3.12.13 用 PGO+LTO 编译后的 `libpython3.12.so.1.0`
+  覆盖进基础镜像（见 §2.2），做成 `...:v0.34.0rc1-openeuler-pgo`。实测 step −1.78%、TTFT −39~42%。
+
+### 1.3 模型权重（W8A8）
+- `Qwen4-35B-A3B` W8A8（ModelSlim 量化，含 MTP 投机头与 `quant_model_description.json`），目录挂到容器 `/workspace/Qwen4-35B-A3B-w8a8-mtp`。
+- 本指南假定 `<MODEL_DIR>` 下存在 `config.json`（`architectures` 含 Qwen4Exp*）、`quant_model_description.json`、20 个权重分片与 MTP 权重。
+- **注意**：不要把 `GPU_MEM_UTIL` 调到 0.94 之类；本环境 KV 池在 `util 0.88` 下已接近满（见 §4）。
+
+### 1.4 部署目录
+```
+/data/qwen4-034-deploy/            # 宿主部署目录（= 容器 /workspace/deploy）
+├── start.sh                       # 见 configs/{speed,capacity}/start.sh
+├── model.env                      # 见 configs/{speed,capacity}/model.env.example
+├── run_container.sh               # 见 configs/{speed,capacity}/run_container.sh
+├── apply_p1b_v034.py              # 原有 P1b 补丁（每次 boot 重放，恢复 qsa.py/qsa_indexer.py）
+├── apply_*.py                     # 本仓库 patches/ 的 12 个补丁（见 §2.3）
+├── lib/libjemalloc.so.2           # 可选（LD_PRELOAD）
+└── cache/                         # 挂到容器 /root/.cache（torch_compile_cache）
+```
+
+---
+
+## 2. 速度态复现（speed）
+
+### 2.1 拉镜像 / 起容器
+```bash
+# 1) 加载或拉取镜像
+docker pull quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler     # 或用离线镜像 tar
+
+# 2) 准备部署目录（把本目录 configs/speed/* 与 patches/* 拷入）
+mkdir -p /data/qwen4-034-deploy /data/qwen4-034-deploy/cache /data/qwen4-034-deploy/lib
+cp configs/speed/start.sh configs/speed/run_container.sh /data/qwen4-034-deploy/
+cp configs/speed/model.env.example /data/qwen4-034-deploy/model.env   # 按本机改 MODEL_PATH / LOCAL_IP / NIC_NAME
+cp patches/*.py /data/qwen4-034-deploy/
+# 3) 启动容器（镜像名可用 IMAGE=... 覆盖；run_container.sh 已含 8 卡设备与挂载）
+bash /data/qwen4-034-deploy/run_container.sh
+```
+- `run_container.sh` 关键点：`--privileged`、`--net=host`、`--shm-size=128g`、8×`/dev/davinci$i`、映射
+  `/dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc`、宿主 CANN 驱动/dcmi/npu-smi、权重目录与部署目录、`/data/.../cache:/root/.cache`。
+
+### 2.2 PGO 镜像（可选但推荐）
+[PGO 构造](https://github.com/weifulun/Qwen4-35B-A3B-w8a8-Ascend-910B4-32GB)：把 CPython 3.12.13 以
+`--enable-shared --enable-optimizations --with-lto`（GCC 11.4 / Ubuntu 22.04 构建）编译出
+`libpython3.12.so.1.0`（约 30.4 MB，md5 `33d883bcc7210ea8ca34329f1c2f70f6`），再覆盖进基础镜像：
+```bash
+docker run -d --name pgo-build --network none <stock-image> sleep 600
+docker cp libpython3.12.so.1.0 pgo-build:/usr/local/python3.12.13/lib/libpython3.12.so.1.0
+docker exec pgo-build python3 -VV        # 应显示 Oct 31 2026 / GCC 11.4.0
+docker commit pgo-build <your-registry>/vllm-ascend:v0.34.0rc1-openeuler-pgo
+docker rm -f pgo-build
+```
+（实现细节：PGO 构建脚本与 A/B 记录见 `patches/` 与仓库历史；也可以用你自己的 PGO 构建，只要 ABI 为 Python 3.12.13、glibc ≤2.38 即可。）
+`run_container.sh` 中 `IMAGE=...-pgo bash run_container.sh` 即可切换。
+
+### 2.3 12 个补丁（start.sh 每次 boot 幂等重放；全部可 `--revert`/`--status`）
+
+| 编号 | 脚本 | 作用 | 改动文件 |
+|---|---|---|---|
+| —（前置） | `apply_p1b_v034.py`（原有） | QSA 元数据补丁（每次 boot 先还原 `qsa.py`/`qsa_indexer.py` 再打，**勿在这两文件上加补丁**） | `qwen4_exp/common/qsa_cache.py` 等 |
+| C3 | `apply_c3_mtp_hidden_copy.py` | MTP hidden prefix copy → custom op（消除 2×256MiB TensorMove） | `qwen4_exp/amd/model.py` |
+| C4 | `apply_c4_routing_cumsum.py` | MoE routing cumsum 融合（type 0） | `.../token_dispatcher.py` |
+| C5 | `apply_fast_expert_mask.py` | expert mask 快路（`Q4_FAST_EXPERT_MASK=2`） | `token_dispatcher.py` |
+| C5b | `apply_c5b_mask_triton.py` | mask 比较链 → 单 Triton kernel | `token_dispatcher.py` |
+| C6 | `apply_hc_no_textgr.py` | HC 回 Triton 链（绕过慢的 CANN TextGatedResidual；`Q4_HC_TEXTGR=0`） | `hc_fused.py` |
+| C7 | `apply_prep_lazy.py` | `prepare_attn` 懒构建 | `input_adapter.py` |
+| C7b | `apply_prep_quickcache.py` | `_prepare_gbsa/_prepare_lightning` 签名快缓存 | `input_adapter.py` |
+| C9 | `apply_ngram_fast.py` | ngram context 融合 Triton（`Q4_FAST_NGRAM=1`） | `model_state.py` |
+| C10 | `apply_gdn_meta_cache.py` | GDN builder identity cache（`Q4_GDN_META_CACHE=1`） | `gdn_attn_builder.py` |
+| C15 | `apply_gbsa_count_fast.py` | GBSA miss 链 → 单 Triton + cu_q 缓存（`Q4_FAST_GBSA_CNT=1`） | `input_adapter.py` |
+| C17 | `apply_gdn_merged_proj.py` | GDN `in_proj_qkvz`+`in_proj_ba` 合并单 GEMV（bit-exact；每 rank +~170MB；`Q4_GDN_MERGED_PROJ=1`） | `vllm_ascend/attention/gdn.py` |
+| C20 | `apply_npug_capture_limit.py` | npugraph_ex `capture_limit` 64→512（防达限后永久 fallback eager；`Q4_NPUG_CAPTURE_LIMIT`） | `compilation/compiler_interface.py` |
+
+- 补丁按 `start.sh` 中的顺序执行（`--apply` 幂等）。`qsa.py`/`qsa_indexer.py` 由 P1b 每次 boot 恢复，
+  不要在它们上面叠加补丁。
+- 补丁为对本环境镜像内 **vllm 0.34.0 + vllm-ascend 0.34.0rc1** 源文件的幂等改写（`/vllm-workspace/vllm`、`/vllm-workspace/vllm-ascend`）。
+  升级版本后 `--status` 会报不匹配，请勿强行套用。
+
+### 2.4 关键启动参数（`start.sh`）
+```bash
+vllm serve "$MODEL_PATH" \
+  --host 0.0.0.0 --port 8088 --served-model-name qwen4-35b-a3b-w8a8 \
+  --trust-remote-code --quantization ascend \
+  --tensor-parallel-size 8 --data-parallel-size 1 --enable-expert-parallel \
+  --max-model-len 1048576 --max-num-seqs 32 --max-num-batched-tokens 16384 \
+  --gpu-memory-utilization 0.88 --block-size 768 \
+  --mamba-ssm-cache-dtype bfloat16 \
+  --enable-prefix-caching --async-scheduling \
+  --enable-auto-tool-choice --tool-call-parser qwen3_xml --reasoning-parser qwen3 \
+  --engram-config '{"cpu_offload":true,"dp_shared_memory":false}' \
+  --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","max_prefill_cudagraph_capture_tokens":4096}' \
+  --additional-config '{"enable_cpu_binding":true,"enable_fused_mc2":0,"ascend_compilation_config":{"enable_npugraph_ex":true,"enable_super_kernel":false,"enable_static_kernel":false}}' \
+  --speculative-config '{"method":"mtp","num_speculative_tokens":5,"enforce_eager":false,"draft_sample_method":"greedy"}'
+```
+要点：
+- **C19**：`cudagraph_mode=FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`（prefill 捕获网格 39 sizes ≤4096；≤4096 token prompt 的 prefill TTFT 0.13–0.30s，旧配置 0.29–0.64s）。
+  配 **C20**（`capture_limit=512`）避免捕获数达默认 64 后永久 fallback。
+- `--mamba-ssm-cache-dtype bfloat16`：GDN SSM 状态 bf16（实测 +2.6~2.9% code / +5.6% chat，AL/GSM8K 无退化）。
+- `enable_npugraph_ex=true`、`enable_super_kernel=false`、`enable_static_kernel=false`（static/super 路线均已实测否证，见 §6）。
+- 每次改源码/配置后**清 `torch_compile_cache`**（`/data/qwen4-034-deploy/cache/vllm/torch_compile_cache`）再 `docker restart`，否则 `ValueError: too many values to unpack` 等缓存错配。
+
+### 2.5 启动验证
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8088/health   # 200（首次启动 ~7–10 分钟）
+curl -s http://127.0.0.1:8088/metrics | grep -E 'kv_cache_size_tokens|kv_cache_max_concurrency|num_gpu_blocks'
+# 期望：kv_cache_size_tokens=1475523、kv_cache_max_concurrency≈1.407、num_gpu_blocks=1963
+python3 smoke_test.py http://127.0.0.1:8088      # 1+1=2 / 红图→red
+python3 gsm8k_smoke.py --n 50                    # 期望 ≥48/50
+python3 bench.py http://127.0.0.1:8088           # essay / code / chat 单流
+python3 bench_conc.py http://127.0.0.1:8088      # c1/c8/c16/c32
+```
+
+---
+
+## 3. 容量态复现（capacity = 速度态 + DVA 分层 KV）
+
+> **外部来源与引用**：容量态依赖 [**ShabbyWhineYear/qwen4-ascend-dva-kv**](https://github.com/ShabbyWhineYear/qwen4-ascend-dva-kv)
+> （Apache-2.0，pin commit `1df3094b6993***`）的 **DVA 分层 KV** 实现（`qsa_dva_plugin.py`、AscendC kernels、15 个源补丁、shim、hooks）。
+> 本项目**不修改、不重新分发**其源码，只按上游方式安装并按 §3.2/§3.3 配置（环境变量 / hugepages）。详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+
+DVA = **Device Virtual Address**：把 host hugepage 以 2MB 页映射到 NPU 可直接访问的 DVA；QSA_MAIN KV 按 block 分为
+**L1 HBM 热层**（BF16 零拷贝）与 **L2 Host DRAM**（WHT-4bit 压缩 3.20×）；indexer raw/compressed、GDN、PLE 仍在 HBM 独立池。
+只替换 QSA 的 dispatch 路径（`kv_gather_decode`/`kv_gather_flat` 到 HBM scratch 再 GBSA），因此它能**绕开**「GBSA 要求 KV dtype==query bf16」对压缩 KV 的阻塞。
+
+### 3.1 前置（在速度态栈上）
+1. 先按 §2 把**速度态栈**完整拉起并验证（同镜像/PGO、同 12 补丁、同 C19/C20/ssm-bf16；关键是 12 补丁已 applied）。
+2. 从上游（pin commit）安装 DVA：
+```bash
+git clone https://github.com/ShabbyWhineYear/qwen4-ascend-dva-kv.git /tmp/qwen4-ascend-dva-kv
+cd /tmp/qwen4-ascend-dva-kv && git checkout 1df3094b6993***
+# 拷进容器（容器内 /opt/qsa_dva；目录名可任选，下文都指这里）
+docker cp /tmp/qwen4-ascend-dva-kv qwen4-35b-a3b-w8a8:/opt/qsa_dva
+docker exec qwen4-35b-a3b-w8a8 bash -lc 'python3 /opt/qsa_dva/scripts/build_kernels.sh ascend910b4'
+# 注：upstream 仓库 prebuilt/ 亦带 6 款 910B SoC 的预编译 .so；CANN 在镜像内
+```
+3. **打上游 15 个源补丁 + 安装 hooks / shim**（上游脚本 `scripts/install_hooks.py` 会做：patch hooks 注入、`libmf_hybm_accoffload.so` shim 安装（原文件在镜像里是 0 字节，必须先装 shim）、调用 `apply_qwen4_opt_patches.py`）。
+   **注意与我们的 C3 顺序兼容**：上游 patch #1 也改 `qwen4_exp/amd/model.py` 的 `_mtp_hidden_buffer[...].copy_(...)` 行（与我们 C3 同位置）。
+   步骤必须是：**先 revert C3 → 打上游 15 补丁 → 再 apply C3**（否则 C3 会与上游 patch 冲突/覆盖）。
+   上游 `apply_qwen4_opt_patches.py` 已在 vllm-ascend v0.34.0rc1 上验证；执行后可用 `--status` 或看容器日志确认。
+4. **宿主 hugepages**（DVA_GB=17/卡 → 8 rank × 17GiB = 136GiB + 2GiB 余量 = 138GiB = **70,656 个 2MB 页**）：
+```bash
+sysctl -w vm.nr_hugepages=70656
+echo 'vm.nr_hugepages = 70656' > /etc/sysctl.d/99-qsa-dva-hugepages.conf   # 重启后自动恢复
+grep -E 'HugePages_Total|HugePages_Free' /proc/meminfo                    # Total 70656 / Free ~1024
+```
+   （低占用档：DVA_GB=8 → `vm.nr_hugepages=33792` = 66GiB。）
+
+### 3.2 关键 env（追加到 `start.sh`，见 `configs/capacity/start.sh`）
+```bash
+export QWEN4_QSA_DVA_OFFLOAD=1
+export QWEN4_QSA_DVA_GB=17            # 每卡 L2 Host DRAM 上限（GiB）；8=低占用备选
+export QWEN4_QSA_DVA_HBM_BLOCKS=800   # L1 HBM 热层块数（≈614K tokens BF16）
+export QWEN4_QSA_KV_MODE=6            # 6 = HYB_K4V4（L1 BF16 + L2 WHT-4bit 3.20×）
+export QWEN4_QSA_DVA_SCRATCH_ROWS=256
+export QWEN4_QSA_DVA_SCRATCH_MB=640
+export QWEN4_QSA_DVA_GDN_BLOCKS=864   # 无 RecoverSSM 时 32 seqs × 3 groups × 8 align = 768 → 864
+export QWEN4_QSA_DVA_PLE_BLOCKS=512
+export QWEN4_QSA_DVA_DRAFT_BLOCKS=1536
+export QWEN4_QSA_DVA_SOC=ascend910b4
+```
+> **HBM_BLOCKS 必须按实际可用 KV 显存精确复算**（`Available KV cache memory` / `KV cache size` 日志），
+> 不要填 99999：plugin 的 `fixed_hbm` 会按 `req_l1_blocks × l1_per_block` 计算并把可用空间压成 1 block。
+> 本机 `GPU_MEM_UTIL=0.88`、`MAX_MODEL_LEN=1M`、`BLOCK_SIZE=768`、`MAX_NUM_SEQS=32` 下可用 17.30GiB，
+> 对应 `HBM_BLOCKS=800`（L1）+ `DVA_GB=17` → 7502 blocks。
+> 其它：保留 C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`、C20、`--mamba-ssm-cache-dtype bfloat16`、MTP5、1M、seqs32、block768、prefix caching、engram cpu_offload。
+
+### 3.3 启动与验证
+```bash
+# 清 torch_compile_cache 后 restart（DVA 首次启动 ~10 分钟）
+docker restart qwen4-35b-a3b-w8a8
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8088/health     # 200
+curl -s http://127.0.0.1:8088/metrics | grep -E 'kv_cache_size_tokens|kv_cache_max_concurrency|num_gpu_blocks'
+# 期望：kv_cache_size_tokens=5639008、kv_cache_max_concurrency≈5.378、num_gpu_blocks=7502、mamba_ssm_cache_dtype=bfloat16
+docker logs qwen4-35b-a3b-w8a8 2>&1 | grep -E 'Tiered v2|offload_init|NPU KV cache size' | tail
+# 期望：Qwen4 QSA Tiered v2 [HYB_K4V4 L2=3.20x]: 7502 blocks (~5.76M tokens, blk=768) = L1 HBM[800] ... + L2 Host DVA[6702] ...
+#       NPU KV cache size: 5,639,008 tokens, Maximum concurrency for 1,048,576 tokens per request: 5.38x
+python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; python3 bench.py http://127.0.0.1:8088
+```
+（DVA 8GiB 档：`QWEN4_QSA_DVA_GB=8`、`vm.nr_hugepages=33792` → 3,927 blocks / 2,951,797 tokens / 2.815×；其余 env 同。）
+
+### 3.4 关闭 / 回滚
+- **DVA off（同安装、不重装）**：`start.sh` 中 `QWEN4_QSA_DVA_OFFLOAD=0` → 插件 strict no-op → KV 回 1,475,523/1.41×（≈速度态；源补丁保留，非字节级回退）。
+- **完全回 v3（速度态字节级）**：上游 `apply_qwen4_opt_patches.py --ops all --revert`（16 文件）+ 还原 hooks `patch/{platform,worker}/__init__.py`、0 字节 `libmf_hybm_accoffload.so`；恢复 `start.sh`/`model.env` 到速度态；清 cache restart；
+  然后 `sysctl -w vm.nr_hugepages=0` 并删 `/etc/sysctl.d/99-qsa-dva-hugepages.conf` 释放 138GiB。
+- 不改配置直接切档/回滚可参考 `scripts/dva_switch.sh`（本仓库提供，按 109 目录结构写；可按实际路径调整）。
+
+### 3.5 容量态代价与注意事项（实测）
+- **≤4K prefill 慢 4–6×**（44 0.159s、359 0.66s、2728 1.36–1.65s）；30K 2.92s（速度态 2.53s）；
+  920K prompt 约 33% KV 在 L2，prefill 吞吐 ~4.3k tok/s（全 L1 524K ~10.5k tok/s）。
+- 单流/并发吞吐 ≈ 速度态 −0~3%（code 180.8 vs 184.5–185.05；c32 1,689 vs 1,677）；**短/中 prefill 延迟是主要代价**。
+- **DVA plugin 运行期会覆盖** QSA 的 `_dispatch_qsa`/`prepare_positions`/`_persistent_metadata` 等，并绕过我们 C7/C15 在
+  `_prepare_gbsa`/positions 内的部分优化（实测影响在噪声级；DVA 收益远大于此）。
+- **宿主资源**：hugepages 138 GiB（DVA17）/ 66 GiB（DVA8）；8 rank × 17GiB `memfabric offload` reserve。
+- **不要**把外部 KV 池（AscendStoreConnector + memcache_hybrid 1.3.1）叠加到 DVA 容量态上：
+  实测于启动即 `pool_worker.py:531 AssertionError: The external block size must be an integer multiple of the kernel block size`
+  （DVA `num_blocks=7502` vs QSA L1 4800 / GDN 864 / PLE 512；L2 在 MemFabric host slab，非 device KV tensor）。
+  二者共存需定制 DVA-aware connector（未做，见机会点）。
+- **HBM 高水位**（速度态同样有）：C19 >4096 token 的 fallback 处理长 prompt 后 allocator/workspace 高水位可达 32.2/32.8GB（余 ~0.5GB）→ 避免长 prompt 并发冲击；容量态 DVA17 实测余 ~5.6GB。
+- **质量**：GSM8K 49/50（与速度态同）；needle 131K/262K/524K/920K（0.9 位置在 L2）PASS；4×161K / 2×920K / 32×131K 均 PASS；GPQA answered-only 87.1%（官方 86.9% 参照，噪声内）。
+
+---
+
+## 4. 评测脚本（`scripts/`）
+| 脚本 | 用途 |
+|---|---|
+| `bench.py` | 单流 essay/code/chat（512 tok，temp0，thinking off，r1 丢弃、r2–rN 中位） |
+| `bench_conc.py` | 并发 aggregate（c1/c8/c16/c32） |
+| `eval_bench.py` | GSM8K / GPQA-Diamond（`--suite gpqa --gpqa-limit 198 --concurrency 8 --thinking 1 --max-tokens 0 --tag ...`；`--max-tokens 0` 表示**不设 token 预算**（payload 给到模型上限）） |
+| `gsm8k_smoke.py` | GSM8K 50 题门禁 |
+| `smoke_test.py` / `smoke_moe.py` | 1+1 / 红图 / MoE 文本 smoke |
+| `longctx_test.py` | 长上下文 needle（按脚本注释） |
+| `dva_switch.sh` | 容量态 DVA 档位切换/回滚 helper（参考实现，按实际部署路径调整；依赖上游安装） |
+| `apply_dflash2_phase1.py` / `calc_dva_tp8.py` | DVA 补丁编排（DVA→C3 顺序）/ TP8 DVA 容量复算 helper（参考实现） |
+
+数据（需自行下载，放脚本同目录或 `--data` 指定）：
+- GSM8K test：<https://huggingface.co/datasets/openai/gsm8k>（`gsm8k_test.jsonl`，1319 题）。
+- GPQA-Diamond：<https://huggingface.co/datasets/Idavidrein/gpqa>（`gpqa_diamond.csv`，198 题；需申请访问）。
+- 官方 GPQA-Diamond 参照：Qwen4-35B-A3B 官方/EvalScope 口径 ≈ **86.9%**（见 THIRD_PARTY_NOTICES）。
+
+---
+
+## 5. 版本指纹（本次实测）
+| 项 | 值 |
+|---|---|
+| 镜像 | `...:v0.34.0rc1-openeuler`（stock）/ `...:v0.34.0rc1-openeuler-pgo` |
+| Python | 3.12.13（PGO lib `python3 -VV` = Oct 31 2026, GCC 11.4.0；lib md5 `33d883bcc7210ea8ca34329f1c2f70f6`） |
+| torch / torch_npu | 2.10.0 / 2.10.0.post7 |
+| vLLM / vllm-ascend | 0.34.0 / 0.34.0rc1 |
+| CANN / HDK | 9.3.0.P257 / 26.2.RC1（driver 26.2.rc1 / firmware 9.2.0.2.200） |
+| 模型 | Qwen4-35B-A3B W8A8 ModelSlim + MTP head；`MAX_MODEL_LEN=1048576`、`MAX_NUM_SEQS=32`、`BLOCK_SIZE=768`、`GPU_MEM_UTIL=0.88` |
+
+---
+
+## 6. 已实测否证（不要重复尝试；均为同机单变量 A/B，差于基线）
+- `enable_super_kernel=true` / `enable_static_kernel=true`：CANN TBE E89999 / aicore exception（新形状 lazy static 编译崩溃）；repo static 路线（`npugraph_ex=false`+static warmup）在 Qwen4 上 `capture_token` assert / `EZ9999`。
+- `enable_fused_mc2=2`（MegaMoe）：−8.9%，且 1M 下 KV OOM。
+- `--renderer-num-workers 8`：1032–2716 prefill 0.86–1.04s（基线 0.27–0.30s）；单流持平略负。
+- `max_prefill_cudagraph_capture_tokens=8192`：无收益，7738 prefill 0.938（grid4096 fallback 0.74）。
+- C21 input_adapter `_rope_buffers` 泄漏修复：无抑制（实测增长是 allocator 高水位，一次性）；C22 `qsa_sigmoid_mul_` 融合：step +0.11ms。
+- DFlash2 Phase-1（K7）：AL 3.98 <4.0、step 33.3ms（AL 相近但慢 ~11ms）；KV 仅 36k@32768。
+- `weight_nz_mode=2`、`HCCL_ALGO=NHR_V1`、`OMP_PROC_BIND=true`、MTP K7、greedy-verify、`skip-prep-pos`、PLE fast build 等（详见上游/本挣扎记录）。
+- 外部 KV 池（AscendStoreConnector）叠加 DVA17：启动断言失败（见 §3.5）。
+
+---
+
+## 7. 后续优化机会点（下一轮）
+见 [`NEXT-OPPORTUNITIES.md`](NEXT-OPPORTUNITIES.md)：200 tok/s 缺口（HC AscendC 单 kernel、piecewise splitting ops、decode +0.4ms 归属、host/device 共绑定、MoE/GDN/QSA kernel、W8A8-GDN overlay）、
+DVA 容量态（≤4K prefill 税、L1/L2/KV_MODE 调参、RecoverSSM+Cube-WY、Chunked ACLGraph、DVA-aware connector 共存外部池）、
+KV fp8、DFlash2、static kernel（需 CANN 修复）、GPQA 评测口径（timeout/budget）等。
+
+---
+
+## 8. 引用与许可
+详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+
+## 9. 致谢
+- [ShabbyWhineYear/qwen4-ascend-dva-kv](https://github.com/ShabbyWhineYear/qwen4-ascend-dva-kv)（Apache-2.0）—— DVA 分层 KV（plugin/AscendC kernels/源补丁）；
+- [CJYLZS/vllm-ascend-deepseek-v41-a2](https://github.com/CJYLZS/vllm-ascend-deepseek-v41-a2) —— 外部 DRAM KV 池、环境调优等（其外部池与 DVA 实测不兼容，未启用）；
+- [MiniMax-AI/MFlashKV](https://github.com/MiniMax-AI/MFlashKV) —— DVA 分层 KV 思路来源；
+- [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) —— DFlash2 草稿模型（实测否证，未启用）；
+- [Qwen/Qwen4-35B-A3B](https://modelscope.cn/models/Qwen/Qwen4-35B-A3B)、vLLM、vLLM-Ascend、MemFabric、ModelSlim 社区。
+
+> 本文档为社区复现指南，不包含任何真实环境的 IP、口令或凭证（均为示例占位符，见文首「脱敏说明」）。

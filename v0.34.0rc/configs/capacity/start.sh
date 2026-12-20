@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qwen4-35B-A3B W8A8 (ModelSlim) on 8x910B4 / vllm-ascend v0.34.0rc1 — capacity mode (reference)
+# Qwen4-35B-A3B W8A8 (ModelSlim) on 8x910B4 / vllm-ascend v0.34.0rc1 — capacity (opt2 final stack)
 # 服务化参数参考 104（/data/qwen4-deploy/model.env + start.sh）；未套用 104 的 v0.32 时代 hotpatch/jemalloc
 set -eo pipefail
 DEPLOY_DIR=/workspace/deploy
@@ -50,19 +50,49 @@ python3 /workspace/deploy/apply_c4_routing_cumsum.py --apply 2>/dev/null || echo
 python3 /workspace/deploy/apply_fast_expert_mask.py --apply 2>/dev/null || echo "[c5] skipped"
 python3 /workspace/deploy/apply_c5b_mask_triton.py --apply 2>/dev/null || echo "[c5b] skipped"
 python3 /workspace/deploy/apply_hc_no_textgr.py --apply 2>/dev/null || echo "[hc-notg] skipped"
+python3 /workspace/deploy/apply_hc_gatemix_bs.py --apply 2>/dev/null || echo "[hc-gmix-bs] skipped"
+python3 /workspace/deploy/apply_hc_catlass.py --apply 2>/dev/null || echo "[hc-catlass] skipped"
 python3 /workspace/deploy/apply_prep_lazy.py --apply 2>/dev/null || echo "[prep-lazy] skipped"
 python3 /workspace/deploy/apply_prep_quickcache.py --apply 2>/dev/null || echo "[prep-qc] skipped"
 python3 /workspace/deploy/apply_ngram_fast.py --apply 2>/dev/null || echo "[ngram-fast] skipped"
 python3 /workspace/deploy/apply_gdn_meta_cache.py --apply 2>/dev/null || echo "[gdn-mc] skipped"
 python3 /workspace/deploy/apply_gbsa_count_fast.py --apply 2>/dev/null || echo "[gbsa-cnt] skipped"
+python3 /workspace/deploy/apply_q4_li_meta_zero.py --apply 2>/dev/null || echo "[li-meta-zero] skipped"
+python3 /workspace/deploy/apply_q4_gbsa_meta_tpl.py --apply 2>/dev/null || echo "[gbsa-meta-tpl] skipped"
+python3 /workspace/deploy/apply_q4_qsa_compress_fast.py --apply 2>/dev/null || echo "[qsa-compress-fast] skipped"
+python3 /workspace/deploy/apply_q4_gbsa_meta_lut.py --apply 2>/dev/null || echo "[gbsa-meta-lut] skipped"
+python3 /workspace/deploy/apply_q4_dva_dense_attn.py --apply 2>/dev/null || echo "[q4-dva-dense-attn] skipped"
 python3 /workspace/deploy/apply_gdn_merged_proj.py --apply 2>/dev/null || echo "[gdn-merged-proj] skipped"
 python3 /workspace/deploy/apply_npug_capture_limit.py --apply 2>/dev/null || echo "[npug-cap] skipped"
+python3 /workspace/deploy/apply_q4_shared_fused.py --apply 2>/dev/null || echo "[q4-shared-fused] skipped"
+python3 /workspace/deploy/apply_q4_moe_router_gateup.py --apply 2>/dev/null || echo "[q4-router-gateup] skipped"
+python3 /workspace/deploy/apply_draft_lmhead_wo8.py --apply 2>/dev/null || echo "[draft-lmhead-wo8] skipped"
+python3 /workspace/deploy/apply_greedy_argmax_npu.py --apply 2>/dev/null || echo "[greedy-argmax-npu] skipped"
+python3 /workspace/deploy/apply_fused_vocab_embed.py --apply 2>/dev/null || echo "[fused-vocab-embed] skipped"
+python3 /workspace/deploy/apply_fused_ag_layout.py --apply 2>/dev/null || echo "[fused-ag-layout] skipped"
+python3 /workspace/deploy/apply_ple_conv_wtap_cache.py --apply 2>/dev/null || echo "[ple-wtap-cache] skipped"
+python3 /workspace/deploy/apply_q4_gdn_recurr_custom.py --apply 2>/dev/null || echo "[q4-gdn-recurr] skipped"
+python3 /workspace/deploy/apply_q4_gdn_norm_custom.py --apply 2>/dev/null || echo "[q4-gdn-norm] skipped"
 export Q4_FAST_EXPERT_MASK=2
 export Q4_HC_TEXTGR=0
 export Q4_FAST_NGRAM=1
 export Q4_GDN_META_CACHE=1
 export Q4_FAST_GBSA_CNT=1
 export Q4_GDN_MERGED_PROJ=1
+export Q4_QSA_GBSA_META_TPL=1
+export Q4_QSA_COMPRESS_FAST=1
+export Q4_QSA_LI_META_ZERO=1
+export Q4_QSA_GBSA_META_LUT=1
+export Q4_QSA_DVA_DENSE_ATTN=1
+export Q4_MOE_SHARED_FUSED=1
+export Q4_MOE_ROUTER_GATEUP=1
+export Q4_GDN_RECURR_CUSTOM=1
+export Q4_GDN_NORM_CUSTOM=1
+export Q4_DRAFT_LMHEAD_WO8=1
+export Q4_GREEDY_ARGMAX_NPU=1
+export Q4_PLE_WTAP_CACHE=1
+export Q4_FUSED_VOCAB_EMBED=1
+export Q4_FUSED_AG_LAYOUT=1
 # [dvakv phase2a] QSA Tiered DVA pure-HBM compressed KV (KV_MODE=1 INT8_G32; DVA_GB=0)
 export QWEN4_QSA_DVA_OFFLOAD=1
 export QWEN4_QSA_DVA_GB=17
@@ -74,6 +104,12 @@ export QWEN4_QSA_DVA_GDN_BLOCKS=864
 export QWEN4_QSA_DVA_PLE_BLOCKS=512
 export QWEN4_QSA_DVA_DRAFT_BLOCKS=1536
 export QWEN4_QSA_DVA_SOC=ascend910b4
+python3 /workspace/deploy/apply_q4_mc2_mask_fast.py --apply 2>/dev/null || echo "[q4-mc2-mask-fast] skipped"
+python3 /workspace/deploy/apply_q4_gdn_pad_fast.py --apply 2>/dev/null || echo "[q4-gdn-pad-fast] skipped"
+python3 /workspace/deploy/apply_q4_gdn_conv_ascendc.py --apply 2>/dev/null || echo "[q4-gdn-conv] skipped"
+export Q4_MC2_MASK_FAST=1
+export Q4_GDN_PAD_FAST=1
+export Q4_GDN_CONV_ASCENDC=1
 exec vllm serve "$MODEL_PATH" \
   --host 0.0.0.0 --port "$PORT" --served-model-name "$SERVED_NAME" \
   --trust-remote-code \

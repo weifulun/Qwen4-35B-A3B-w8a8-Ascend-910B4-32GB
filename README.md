@@ -22,21 +22,22 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 
 | 负载 | **速度态** | **容量态**（DVA17/mode6） |
 |---|---:|---:|
-| essay（散文） | **96.3–98.7** | 95.0 |
-| code（代码） | **184.5–185.05** | 180.8 |
-| chat（对话） | **142.3–142.6** | 138.9 |
+| essay（散文） | **96.3–98.7** | **113.9–117.0** |
+| code（代码） | **184.5–185.05** | **215.4–216.9** |
+| chat（对话） | **142.3–142.6** | **163.9–171.1** |
 
-- 速度态：投机接受长度 AL **3.87**、step **20.95 ms**（PGO 镜像）；容量态 AL 3.87–3.96（MTP5）。
-- 200 tok/s 说明：速度态 code 已到 185 tok/s（step 20.95ms）；100% 达 200 需 step ≈18.3ms，本轮 Python 级优化已穷尽（见下文「后续机会点」）。
+- 速度态：投机接受长度 AL **3.87**、step **20.95 ms**（PGO 镜像）；容量态（第二轮 opt2 终态）：AL **3.88–3.91**、step **17.51–17.76 ms**（MTP5），两机 109/110 实测。
+- **容量态第二轮**：step 21.23/21.07 → **17.51 / 17.73–17.76 ms（−15.7~17.5%）**、code +16.6~19.0%、并发 +6~16%（第一版容量态 95.0/180.8/138.9、step 19.55/19.68ms）；补丁/栈见 `v0.34.0rc/README.md §3.6`。
+- 200 tok/s 说明：容量态 code 已到 215–217 tok/s（step 17.5–17.8ms）；**230 tok/s 目标**需 step ≈15.8–17.0ms（AL≈3.90），尚差 −0.6~−1.7ms（见下文「后续机会点」）。
 
 ### 并发聚合吞吐（tok/s，512 token 输出）
 
 | 并发 | **速度态** | **容量态** |
 |---|---:|---:|
-| c1 | 136.9 | 140.4 |
-| c8 | 669.4 | 665.0 |
-| c16 | 1,027.4 | 1,090.9 |
-| c32 | 1,677 | 1,689.3 |
+| c1 | 136.9 | **163–169** |
+| c8 | 669.4 | **704–726** |
+| c16 | 1,027.4 | **1,152–1,180** |
+| c32 | 1,677 | **1,741–1,809** |
 
 ### KV 容量 / 显存
 
@@ -94,7 +95,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 
 | | **速度态** | **容量态** |
 |---|---|---|
-| 基础 | 均为：PGO 镜像（CPython 3.12.13 PGO+LTO）+ vllm-ascend v0.34.0rc1 + 12 项源补丁（C3,C4,C5,C5b,C6,C7,C7b,C9,C10,C15,C17,C20）+ C19 `FULL_AND_PIECEWISE`+`max_prefill=4096` + `--mamba-ssm-cache-dtype bfloat16` + MTP5 + 1M/seqs32/block768/util0.88 | 同左 |
+| 基础 | 均为：PGO 镜像（CPython 3.12.13 PGO+LTO）+ vllm-ascend v0.34.0rc1 + 12 项源补丁（C3,C4,C5,C5b,C6,C7,C7b,C9,C10,C15,C17,C20）+ C19 `FULL_AND_PIECEWISE`+`max_prefill=4096` + `--mamba-ssm-cache-dtype bfloat16` + MTP5 + 1M/seqs32/block768/util0.88；**容量态另含第二轮 opt2 19 个补丁/资产（`v0.34.0rc/README.md §3.6`）** | 同左 |
 | 额外 | — | DVA Phase-2b **DVA17/mode6**：`QWEN4_QSA_DVA_OFFLOAD=1`、`DVA_GB=17`、`HBM_BLOCKS=800`、`KV_MODE=6`（HYB_K4V4）、`GDN=864`、`PLE=512`、`SCRATCH_MB=640`；宿主 `vm.nr_hugepages=70656`；上游 `ShabbyWhineYear/qwen4-ascend-dva-kv` 的 15 源补丁 + plugin + AscendC kernels + shim |
 | 适合 | 单流最快、短/中 prompt、低宿主内存占用 | 大 KV 容量、长上下文/高并发（32×131K） |
 | 代价 | KV 仅 1.41×@1M | ≤4K prefill 慢 4–6×、需 138 GiB 宿主大页 + DVA 组件 |
@@ -117,13 +118,13 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 ## 已实测否证（不要重复试）
 `enable_super_kernel=true` / `enable_static_kernel=true`（CANN TBE / aicore 异常）、`fused_mc2=2`（−8.9% 且 1M OOM）、
 `--renderer-num-workers 8`（prefill 慢 3×）、grid8192、`weight_nz_mode=2`、`HCCL_ALGO=NHR_V1`、`OMP_PROC_BIND=true`、
-MTP K7、DFlash2 Phase-1（AL 3.98、step 33.3ms）、C21/C22、**外部 DRAM KV 池叠加 DVA17（block-size 断言，不兼容）**等。详见 §6 of [`v0.34.0rc/README.md`](v0.34.0rc/README.md)。
+MTP K7、DFlash2 Phase-1（AL 3.98、step 33.3ms）、C21/C22、**外部 DRAM KV 池叠加 DVA17（block-size 断言，不兼容）**等。
+**第二轮 opt2 否证/回滚**（详见 `v0.34.0rc/README.md §3.6.4`）：QSA fused projection、H1a-F1 input_batch 融合、MTP fused norm+rope（D2 家族：108 parity 失败）、HC 部分融合、C2a（−0.075~−0.09 headroom）、C3、DVA gather v3、arm2 tpl、store×2、no-fill+gate、C17 prep fusion（−0.04）、MoE glue 合臂（−0.03）、index_share（GSM100 95/96）、**AL A1（num_spec 5→6：AL +6.9% 但 step +1.46ms → tok/s −1.0%）** 等。
 
 ## 后续优化机会点
-见 [`v0.34.0rc/NEXT-OPPORTUNITIES.md`](v0.34.0rc/NEXT-OPPORTUNITIES.md)：
-- **冲 200 tok/s**（−2.6ms/step）：HC AscendC 单 kernel、piecewise splitting ops（QSA prepare / GDN core）、decode +0.4ms 归属、host/device 共绑定、MoE/GDN/QSA kernel、W8A8-GDN overlay；
-- **容量态**：≤4K prefill 税、L1/L2/KV_MODE 调参、RecoverSSM+Cube-WY、Chunked ACLGraph、DVA-aware connector 共存外部池；
-- **其它**：KV fp8（被 GBSA dtype 检查阻塞，需 CANN）、DFlash2（需平台级 draft metadata in-graph）、static kernel（需 CANN 修复）、GPQA 评测 timeout/budget 口径等。
+见 [`v0.34.0rc/NEXT-OPPORTUNITIES.md`](v0.34.0rc/NEXT-OPPORTUNITIES.md) 与 `v0.34.0rc/README.md §3.6`：
+- **冲 230 tok/s（容量态终态 17.51ms/AL≈3.90 → 需 step 15.8–17.0ms，差 −0.6~−1.7ms）**：行数融合包（generic/C17 族、MoE glue、HC 部分融合；注意行税兑现率 0.2–0.5×，须成包）、cannop-qsa LIv2 / dense sc≥512、DVA v4 castonly、C2a+arm2 并入包、eager 尾、skinny GEMM；
+- **其它**：KV fp8（被 GBSA dtype 检查阻塞，需 CANN）、DFlash2（需平台级 draft metadata in-graph）、static kernel（需 CANN 修复）、AL 类（需先压 step 或换大算子）、GPQA 评测 timeout/budget 口径等。
 
 ## 引用与声明（摘要）
 - **ShabbyWhineYear/qwen4-ascend-dva-kv**（Apache-2.0，pin `1df3094b6993`）—— 容量态的 DVA 分层 KV（plugin/AscendC kernels/15 源补丁/shim）；**本仓库只引用并给出安装配置，不重分发其源码**。

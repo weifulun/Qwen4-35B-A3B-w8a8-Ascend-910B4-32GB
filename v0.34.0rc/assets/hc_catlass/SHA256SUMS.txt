@@ -1,0 +1,2 @@
+94f737e7746f6a7b4825a04ddbad5eecd438e369c884ca5b804f964c056cb1f1  opt108/opt2/hc/deploy/hc_catlass/hc_catlass.py
+f603f28ba1cc7cf00d1f4bb2e281a7ce0789d0d6016fd3a91de415828d4424a0  opt108/opt2/hc/deploy/hc_catlass/hc_ops.so

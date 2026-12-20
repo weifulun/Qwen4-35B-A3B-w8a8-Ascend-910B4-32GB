@@ -131,6 +131,10 @@ mkdir -p "$DEPLOY_DIR/cache" "$DEPLOY_DIR/lib"
 cp -f "$SELF_DIR/configs/$MODE/start.sh" "$DEPLOY_DIR/start.sh"
 cp -f "$SELF_DIR/configs/$MODE/run_container.sh" "$DEPLOY_DIR/run_container.sh"
 cp -f "$SELF_DIR/patches/"*.py "$DEPLOY_DIR/"
+# opt2 assets (AscendC custom-op .so + wrappers; used by patches in §3.6)
+for a in gdn_recurr_custom gdn_norm_custom gdn_conv_custom hc_catlass; do
+  [ -d "$SELF_DIR/assets/$a" ] && cp -a "$SELF_DIR/assets/$a" "$DEPLOY_DIR/" 2>/dev/null || true
+done
 cp -f "$SELF_DIR/scripts/"*.py "$DEPLOY_DIR/" 2>/dev/null || true
 cp -f "$SELF_DIR/scripts/"*.sh "$DEPLOY_DIR/" 2>/dev/null || true
 cp -f "$SELF_DIR/configs/$MODE/model.env.example" "$DEPLOY_DIR/model.env"

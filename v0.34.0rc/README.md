@@ -9,10 +9,10 @@
 | **KV 容量（tokens / @1M 并发）** | 1,475,523 / **1.407×** | **5,639,008 / 5.378×** |
 | KV blocks | 1,963 | 7,502（L1 800 + L2 6,702） |
 | HBM KV 占用/卡 | 17.30 GiB 总可用 | 11.67 GiB（L1 6.45 + r4/r5 + GDN） |
-| 单流 bench（512 tok，temp0，thinking off，r2–r6 中位） | essay **96.3–98.7** / code **184.5–185.05** / chat **142.3–142.6** tok/s | essay **95.0** / code **180.8** / chat **138.9** tok/s |
-| 并发 aggregate（c1 / c8 / c16 / c32） | 136.9 / 669.4 / 1,027.4 / 1,677 tok/s | 140.4 / 665.0 / 1,090.9 / 1,689.3 tok/s |
-| 投机接受长度 AL / step | 3.87 / 20.95 ms | 3.87–3.96（MTP5） |
-| GSM8K（50 题） | 49–50/50 | 49/50 |
+| 单流 bench（512 tok，temp0，thinking off，r2–r8 中位） | essay **96.3–98.7** / code **184.5–185.05** / chat **142.3–142.6** tok/s | essay **113.9–117.0** / code **215.4–216.9** / chat **163.9–171.1** tok/s |
+| 并发 aggregate（c1 / c8 / c16 / c32） | 136.9 / 669.4 / 1,027.4 / 1,677 tok/s | **163–169 / 704–726 / 1,152–1,180 / 1,741–1,809** tok/s |
+| 投机接受长度 AL / step | 3.87 / 20.95 ms | **3.88–3.91 / 17.51–17.76 ms**（MTP5） |
+| GSM8K（50 题） / GSM8K-100 | 49–50/50 | **48–50/50**；GSM8K-100 97–98/100 |
 | GPQA-Diamond（198，thinking on，**不设 token 预算**，c8，temp0） | all-198 79.8%（158/198，20 个 1800s 超时）；**answered-only 88.8%（158/178）** | all-198 81.8%（162/198，12 个超时）；**answered-only 87.1%（162/186）** |
 | 长上下文 needle | 1M KV | 131K 10.4s / 262K 18.2–22.7s / **920K PASS（L2 内 needle@0.9）** / **4×161K PASS** |
 | 极限压测 | — | **2×920K PASS**（1.84M active tok，553s）；**32×131K PASS**（3.93M active tok ≈3.75×1M，314s） |
@@ -21,6 +21,9 @@
 
 > **200 tok/s 结论**：速度态 code 单流 185 tok/s（step 20.95ms）尚未达到 200（需 step ≈18.3ms）——Python 级优化已基本穷尽；
 > 进一步候选见文末「后续机会点」。
+
+> **容量态历史**：上表容量态为**第二轮（opt2）算子级优化终态**（2026-12-20，109/110 两机实测）；第一版容量态为 95.0/180.8/138.9 tok/s、c1/c8/c16/c32 = 140.4/665.0/1,090.9/1,689.3、step 19.55/19.68ms。
+> 第二轮相对第一版：**step 降 15.7–17.5%（21.23/21.07 → 17.51/17.73–17.76 ms）、单流 code +16.6~19.0%、并发 +6~16%**；栈与补丁见 §3.6。
 
 ---
 
@@ -93,7 +96,8 @@ bash deploy.sh --mode capacity --qsa-src ./qwen4-ascend-dva-kv --ip <HOST_IP> --
 ├── model.env                      # 见 configs/{speed,capacity}/model.env.example
 ├── run_container.sh               # 见 configs/{speed,capacity}/run_container.sh
 ├── apply_p1b_v034.py              # 原有 P1b 补丁（每次 boot 重放，恢复 qsa.py/qsa_indexer.py）
-├── apply_*.py                     # 本仓库 patches/ 的 12 个补丁（见 §2.3）
+├── apply_*.py                     # 本仓库 patches/ 的补丁（第一轮 12 个 §2.3 + 第二轮 opt2 19 个 §3.6.1）
+├── gdn_recurr_custom/ gdn_norm_custom/ gdn_conv_custom/ hc_catlass/   # 第二轮 assets/（AscendC .so + wrapper；§3.6.2）
 ├── lib/libjemalloc.so.2           # 可选（LD_PRELOAD）
 └── cache/                         # 挂到容器 /root/.cache（torch_compile_cache）
 ```
@@ -302,6 +306,88 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 
 ---
 
+## 3.6 第二轮（opt2）算子级优化终态（容量态，2026-12-20）
+
+> 第一轮（2026-12-19）的 12 个补丁 + DVA 分层 KV 见 §2.3 / §3。本节是**第二轮 opt2**（先 host 减负、再算子级 device 优化）的终态，
+> 两机实测（109 为主调；110 镜像同栈）。**`configs/capacity/start.sh` 即终态配置**（31 条 apply hook + 对应 exports）。
+> 说明：实机 109 的 start.sh 为 29 条 hook —— `apply_hc_gatemix_bs.py` / `apply_hc_catlass.py` / `apply_q4_moe_router_gateup.py`
+> 在实机上是早前 apply 一次后持久化在容器写层（不在每次 boot 重放）；仓库版为便于新机复现，把这 3 条也放进 start.sh（均幂等）。
+
+### 3.6.1 新增补丁（19 个，`patches/`；均在 `start.sh` 中按序 `--apply`）
+
+| 编号 | 脚本 | 作用 | env（start.sh 中 export） |
+|---|---|---|---|
+| G1 | `apply_draft_lmhead_wo8.py` | draft-only lm_head weight-only int8（W8A16；target lm_head 保持 bf16；HBM +63.5MB/rank） | `Q4_DRAFT_LMHEAD_WO8=1` |
+| G2 | `apply_greedy_argmax_npu.py` | 启用 vLLM Triton `greedy_argmax` NPU 路径 | `Q4_GREEDY_ARGMAX_NPU=1` |
+| P1 | `apply_q4_shared_fused.py` | MoE shared-expert tail 融合（gate 并入 gate_up_proj + 单 Triton swiglu/gate + sigmoid-gate） | `Q4_MOE_SHARED_FUSED=1` |
+| RG-v2 | `apply_q4_moe_router_gateup.py` | router fp32 GEMM + shared gate_up GEMM 合并（W_cat 385×2048） | `Q4_MOE_ROUTER_GATEUP=1` |
+| candA | `apply_hc_gatemix_bs.py` | HC `_hc_gate_mix` 自适应 BLOCK_SIZE（bit-exact） | 默认开（`Q4_HC_GMIX_BS=0` 关） |
+| candB | `apply_hc_catlass.py` | HC decode rows∈{1,4,6} CATLASS bf16 GEMV 快路 | 默认开（`Q4_HC_CATLASS=0` 关） |
+| GBSA v2 | `apply_q4_gbsa_meta_tpl.py` | GBSA 元数据 template+idx9（decode FULL 图，免 per-step AI_CPU metadata） | `Q4_QSA_GBSA_META_TPL=1` |
+| LI | `apply_q4_li_meta_zero.py` | LightningIndexer metadata → 缓存全零张量（该 op 实测恒返回全零） | `Q4_QSA_LI_META_ZERO=1` |
+| arm1 | `apply_q4_gbsa_meta_lut.py` | draft rows=1 GBSA 元数据 LUT（2052×1024 int32，build ~0.7s/worker） | `Q4_QSA_GBSA_META_LUT=1` |
+| arm3 | `apply_q4_qsa_compress_fast.py` | QSA compress+norm+MRoPE+store fast kernel | `Q4_QSA_COMPRESS_FAST=1` |
+| GDNrecurr | `apply_q4_gdn_recurr_custom.py` | GDN recurrent decode AscendC custom op（T6/B1 24.45→12.18µs） | `Q4_GDN_RECURR_CUSTOM=1` |
+| C1 | `apply_q4_gdn_norm_custom.py` | GDN post-norm gated-RMSNorm AscendC（读 strided z，省 LN + z flatten copy） | `Q4_GDN_NORM_CUSTOM=1` |
+| C5 | `apply_q4_gdn_conv_ascendc.py` | GDN decode CausalConv AscendC（CANN 10.63→3.87µs + 免 contiguous 拷贝） | `Q4_GDN_CONV_ASCENDC=1` |
+| H3a | `apply_q4_mc2_mask_fast.py` | `set_additional_forward_context` 的 mc2_mask 快写（缓存模板/命中跳过） | `Q4_MC2_MASK_FAST=1` |
+| H5a | `apply_q4_gdn_pad_fast.py` | `_remove_spec_graph_padding_queries_uncached` 纯 Python 快路 | `Q4_GDN_PAD_FAST=1` |
+| G4 | `apply_fused_vocab_embed.py` | fused vocab-parallel embedding（mask 链 + gather + masked_fill → 1 Triton kernel） | `Q4_FUSED_VOCAB_EMBED=1` |
+| dense | `apply_q4_dva_dense_attn.py` | DVA decode GBSA → 自研 Triton dense attention（直接写 output，省 copy_） | `Q4_QSA_DVA_DENSE_ATTN=1` |
+| G6 | `apply_fused_ag_layout.py` | TP all_gather 后直接写 `[A, world*B]` layout（省 Transpose） | `Q4_FUSED_AG_LAYOUT=1` |
+| G3 | `apply_ple_conv_wtap_cache.py` | PLE conv wtap 缓存 | `Q4_PLE_WTAP_CACHE=1` |
+
+### 3.6.2 资产（`assets/`）
+- `assets/gdn_recurr_custom/`（`gdn_recurr_custom.py` + `gdn_recurr_ops.so`；AscendC 源 `assets/src/gdn_recurr_ext/`）
+- `assets/gdn_norm_custom/`（+ 源 `assets/src/gdn_norm_ext/`）
+- `assets/gdn_conv_custom/`（+ 源 `assets/src/gdn_conv_ext/`）
+- `assets/hc_catlass/`（`hc_catlass.py` + `hc_ops.so`；源 `assets/src/hc_catlass_prod/`）
+
+部署时把 `assets/*` 一并拷到 deploy 目录（容器内 `/workspace/deploy/`）；apply 脚本按默认路径读取（可用 `Q4_*_DIR` 覆盖）。
+
+### 3.6.3 终态实测（容量态；同机单变量 A/B 后保留的栈）
+
+| 指标 | **109** | **110** |
+|---|---:|---:|
+| 终态 start.sh（脱敏版…） | `c7ed0a37…` / md5 `b712cc2a…` | `a65e5b2c…` / md5 `529d9b77…` |
+| acc8 step 中位 / 均值 | **17.51 / 17.55 ms** | **17.73 / 17.76 ms** |
+| AL | 3.906 | 3.883 |
+| bench essay / code / chat（r2–r8 中位） | 113.9 / **216.9** / 171.1 tok/s | 117.0 / **215.4** / 163.9 tok/s |
+| 并发 c1 / c8 / c16 / c32（×2 均值） | 168.6 / 725.8 / 1,180.1 / 1,741.1 | 163.1 / 704.4 / 1,151.8 / 1,809.2 |
+| GSM8K 50 / GSM8K 100 | 50/50（复测）/ 97/100 | 48/50（终检）/ 98/100 |
+| needle 131K | PASS 10.74s | PASS 10.75s |
+| KV / blocks | 5,639,008 / 7,502（不变） | 同 |
+
+- **累计 vs 干净容量基线**：109 step 21.23→17.51（**−17.5%**）、code 182.2→216.9（+19.0%）、essay +18.6%、chat +19.0%；
+  110 step 21.07→17.73–17.76（**−15.7~15.9%**）、code +16.6%、essay +20.6%、chat +17.6%；
+  并发：109 +16.3/+10.1/+8.3/+8.1%，110 +12.6/+10.4/+6.6/+6.2%（c1/c8/c16/c32）。
+- 组件贡献（109，step）：H3a+H5a −0.39、G4 −0.21、dense（trace −0.207）、C1 −0.26、C5 −0.245、RG-v2 −0.24；
+  110 镜像 C1+C5+dense 合臂 −0.71。G6+G3 保留为对称 headroom（109 合并 A/B 中性；110 曾与 index_share 合计 −0.14）。
+- 吞吐瓶颈与判读（profile 实测）：decode-only compute 16.495 → 15.059 ms/step（v1→v3）；
+  **host 曾是门槛（useful≈18.1ms vs step 18.84）→ H3a/H5a/G4 后 useful≈16.3，device 收益才 1:1 进 step**；
+  剩余 gap ≈ 行内 kernel dispatch/同步间隙（~1.2µs × ~2048 行）+ 3 replays（draft multi-step 已折单图）+ comm 固定税。
+
+### 3.6.4 第二轮否证 / 回滚（已实测，不要重复）
+
+| 项 | 结论 |
+|---|---|
+| H1a-F1 input_batch 3→1 Triton（`apply_q4_inputbatch_fuse.py`） | 否证（step 持平） |
+| QSA fused projection（qkv_proj+index_qk_proj 合 2176 GEMM） | 否证（+0.35/+1.2ms） |
+| C2a GDN in_proj CATLASS | headroom（−0.075~−0.09 未达 −0.1；2 次启动事故后修复） |
+| C3 GDN beta/g strided | neutral 回滚 |
+| DVA gather v3（`apply_q4_dva_gather_v3.py`） | neutral×2 回滚 |
+| arm2 tpl-fast / store×2 / no-fill+QSA gate | 均 neutral 回滚 |
+| C17 GDN prep fusion（`apply_gdn_prep_fused.py`） | −0.04 回滚 |
+| MoE probs-prep + ST2 合臂 | −0.03 回滚（bit-exact、GSM100 99/100） |
+| MTP fused norm+rope（D2 家族） | 108 parity 失败（q/k ~25–29% neq、>1ulp）→ 关闭 |
+| HC 部分融合（cn+silu / MIX epilogue / draft 纯 AIV） | 否证（MIX 包装 +4.2µs；纯 AIV SyncAll 挂起） |
+| index_share_for_mtp_iteration | GSM100 95/96 <97 → 回滚（AL 3.879 中性） |
+| AL A1（num_spec 5→6） | AL +6.9% 但 step +1.46ms → tok/s −1.0% → 回滚（A2 不建议） |
+| G5/G5b sampling、G3 单臂、remap-once v1/v2 | neutral/未生效 → 回滚（G6+G3 保留 headroom） |
+| 行税主线（~1.2µs/行） | 兑现率仅 0.2–0.5×（C17/glue/store/no-fill+gate 一致） |
+
+---
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|
@@ -364,9 +450,12 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 ---
 
 ## 7. 后续优化机会点（下一轮）
-见 [`NEXT-OPPORTUNITIES.md`](NEXT-OPPORTUNITIES.md)：200 tok/s 缺口（HC AscendC 单 kernel、piecewise splitting ops、decode +0.4ms 归属、host/device 共绑定、MoE/GDN/QSA kernel、W8A8-GDN overlay）、
-DVA 容量态（≤4K prefill 税、L1/L2/KV_MODE 调参、RecoverSSM+Cube-WY、Chunked ACLGraph、DVA-aware connector 共存外部池）、
-KV fp8、DFlash2、static kernel（需 CANN 修复）、GPQA 评测口径（timeout/budget）等。
+- 第一版清单见 [`NEXT-OPPORTUNITIES.md`](NEXT-OPPORTUNITIES.md)（HC AscendC 单 kernel、piecewise splitting ops、DVA 调参、KV fp8、DFlash2、static kernel、GPQA 口径等）。
+- 第二轮（opt2）收口时点的剩余候选（**230 tok/s 目标**，终态 109 17.51ms / AL≈3.90 → 需 step 15.8–17.0ms，差 −0.6~−1.7ms）：
+  - 行数融合包（generic 578 行/step→C17 族/小 op；MoE glue 135 行；HC 部分融合 90–190 行）——注意行税兑现率仅 0.2–0.5×，须**成包**测；
+  - cannop-qsa LIv2（长上下文语义待对齐）/ dense sc≥512；DVA v4 castonly（0.04–0.07，staged）+ guard 资产；
+  - C2a + arm2 并入包（0.10–0.15）；eager 尾 0.1–0.2；G6/G3 headroom；remap-once；skinny GEMM；
+  - AL 类（K6 的 step 惩罚被吃光；需先压 step 或换大算子/结构改动）。
 
 ---
 

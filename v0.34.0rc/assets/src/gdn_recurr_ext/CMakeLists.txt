@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.12 FATAL_ERROR)
+project(gdn_recurr_kernels LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if (NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RELEASE)
+endif ()
+if (NOT SOC_VERSION)
+    set(SOC_VERSION "ascend910b4")
+endif ()
+include(${CONFIG_ASCENDC_CMAKE})
+ascendc_library(gdn_recurr_kernels STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/gdn_recurr_kernels.cpp
+)
+ascendc_include_directories(gdn_recurr_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+ascendc_compile_definitions(gdn_recurr_kernels PRIVATE ASCENDC_DUMP=0)

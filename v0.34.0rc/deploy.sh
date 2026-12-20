@@ -2,12 +2,12 @@
 # One-click deploy for Qwen4-35B-A3B W8A8 (ModelSlim) on 8x Ascend 910B4 32GB
 # vllm-ascend v0.34.0rc1 (vLLM 0.34.0)
 #
-# Modes:
-#   speed     PGO image + 12 patches + C19 FULL_AND_PIECEWISE/grid4096 + C20 + ssm-bf16
-#   capacity  same + QSA DVA tiered KV (L1 HBM BF16 + L2 Host DRAM WHT-4bit), DVA17/mode6
+# Mode (single supported deployment):
+#   capacity  PGO image + patches + C19 FULL_AND_PIECEWISE/grid4096 + C20 + ssm-bf16
+#             + QSA DVA tiered KV (L1 HBM BF16 + L2 Host DRAM WHT-4bit), DVA17/mode6
+#             + vLLM native KV offload (--kv-offloading-size 256, 32 GiB/rank) + fastpath
 #
 # Usage (run on the HOST as root; needs docker + 8x /dev/davinci*):
-#   bash deploy.sh --mode speed
 #   bash deploy.sh --mode capacity --qsa-src /path/to/qwen4-ascend-dva-kv
 #   bash deploy.sh --help
 #
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MODE="speed"
+MODE="capacity"
 IMAGE=""
 NAME="qwen4-35b-a3b-w8a8"
 MODEL_HOST="/data/models/Qwen4-35B-A3B-w8a8-mtp"
@@ -40,7 +40,7 @@ usage() {
   cat <<'EOF'
 Usage: deploy.sh [options]
 
-  --mode speed|capacity      deploy mode (default: speed)
+  --mode capacity            deploy mode (only capacity is supported; default)
   --image IMAGE              container image (default: quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler-pgo)
   --name NAME                container name (default: qwen4-35b-a3b-w8a8)
   --model-host DIR           host path of the W8A8 model dir (default: /data/models/Qwen4-35B-A3B-w8a8-mtp)
@@ -85,9 +85,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$MODE" in speed|capacity) ;; *) echo "bad --mode: $MODE" >&2; exit 2;; esac
+if [ "$MODE" != "capacity" ]; then echo "only --mode capacity is supported (the speed mode was removed)" >&2; exit 2; fi
 if [ -z "$IMAGE" ]; then
-  if [ "$MODE" = "capacity" ] || [ "$MODE" = "speed" ]; then
+  if [ "$MODE" = "capacity" ]; then
     IMAGE="quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler-pgo"
   fi
 fi
@@ -128,8 +128,8 @@ say "prepare deploy dir $DEPLOY_DIR"
 mkdir -p "$DEPLOY_DIR/cache" "$DEPLOY_DIR/lib"
 [ -d "$DEPLOY_DIR/cache/vllm" ] || mkdir -p "$DEPLOY_DIR/cache/vllm"
 
-cp -f "$SELF_DIR/configs/$MODE/start.sh" "$DEPLOY_DIR/start.sh"
-cp -f "$SELF_DIR/configs/$MODE/run_container.sh" "$DEPLOY_DIR/run_container.sh"
+cp -f "$SELF_DIR/configs/capacity/start.sh" "$DEPLOY_DIR/start.sh"
+cp -f "$SELF_DIR/configs/capacity/run_container.sh" "$DEPLOY_DIR/run_container.sh"
 cp -f "$SELF_DIR/patches/"*.py "$DEPLOY_DIR/"
 # opt2 assets (AscendC custom-op .so + wrappers; used by patches in §3.6)
 for a in gdn_recurr_custom gdn_norm_custom gdn_conv_custom hc_catlass rg_shared_custom; do
@@ -137,7 +137,7 @@ for a in gdn_recurr_custom gdn_norm_custom gdn_conv_custom hc_catlass rg_shared_
 done
 cp -f "$SELF_DIR/scripts/"*.py "$DEPLOY_DIR/" 2>/dev/null || true
 cp -f "$SELF_DIR/scripts/"*.sh "$DEPLOY_DIR/" 2>/dev/null || true
-cp -f "$SELF_DIR/configs/$MODE/model.env.example" "$DEPLOY_DIR/model.env"
+cp -f "$SELF_DIR/configs/capacity/model.env.example" "$DEPLOY_DIR/model.env"
 
 # replace placeholders in the copied config
 sed -i -e "s/^LOCAL_IP=.*/LOCAL_IP=$IP/" \
@@ -237,13 +237,9 @@ echo "$METRICS" | grep -oE 'kv_cache_size_tokens="[0-9]+"' | head -1 || true
 echo "$METRICS" | grep -oE 'kv_cache_max_concurrency="[0-9.]+"' | head -1 || true
 echo "$METRICS" | grep -oE 'num_gpu_blocks="[0-9]+"' | head -1 || true
 echo "$METRICS" | grep -oE 'mamba_ssm_cache_dtype="[a-z0-9]+"' | head -1 || true
-if [ "$MODE" = "capacity" ]; then
-  grep -E 'HugePages_Total|HugePages_Free' /proc/meminfo || true
-  docker logs "$NAME" 2>&1 | grep -E 'Tiered v[12].*blocks|offload_init|NPU KV cache size' | tail -3 || true
-  say "capacity mode expected: kv_cache_size_tokens>=2951797 (DVA8) / ~5639008 (DVA17); blocks 3927 / 7502"
-else
-  say "speed mode expected: kv_cache_size_tokens=1475523; max_concurrency=1.407; blocks=1963"
-fi
+grep -E 'HugePages_Total|HugePages_Free' /proc/meminfo || true
+docker logs "$NAME" 2>&1 | grep -E 'Tiered v[12].*blocks|offload_init|NPU KV cache size' | tail -3 || true
+say "capacity mode expected: kv_cache_size_tokens=5639008 (DVA17) / blocks 7502; plus native KV offload tier (config_info cpu_num_chunks/cpu_kv_cache_size_tokens)"
 
 if [ "$DO_SMOKE" = "1" ]; then
   say "run smoke_test.py"

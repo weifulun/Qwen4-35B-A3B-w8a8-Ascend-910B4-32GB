@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B 的 W8A8 量化配方（msmodelslim 26.1.0 + 自写 adapter）
 
 > 本目录是 `Qwen4-35B-A3B-w8a8-mtp` 权重的**量化配方与算子**（BF16 → W8A8，ModelSlim **AscendV1 / W8A8_DYNAMIC**）。
-> 与本仓库的 v0.34.0rc1 速度态 / 容量态服务配合使用（`--quantization ascend`）。
+> 与本仓库的 v0.34.0rc1 容量态服务配合使用（`--quantization ascend`）。
 > 实测：量化 **9 分 02 秒**（单卡 NPU 逐层上卡，峰值 HBM ~3.9 GB）；GSM8K 全量 1319 题 BF16 96.74% vs W8A8 **96.66%**（等价）。
 
 ## 文件

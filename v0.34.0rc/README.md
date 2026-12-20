@@ -9,10 +9,10 @@
 | **KV 容量（tokens / @1M 并发）** | 1,475,523 / **1.407×** | **5,639,008 / 5.378×** |
 | KV blocks | 1,963 | 7,502（L1 800 + L2 6,702） |
 | HBM KV 占用/卡 | 17.30 GiB 总可用 | 11.67 GiB（L1 6.45 + r4/r5 + GDN） |
-| 单流 bench（512 tok，temp0，thinking off，r2–r8 中位） | essay **96.3–98.7** / code **184.5–185.05** / chat **142.3–142.6** tok/s | essay **113.9–117.0** / code **215.4–216.9** / chat **163.9–171.1** tok/s |
-| 并发 aggregate（c1 / c8 / c16 / c32） | 136.9 / 669.4 / 1,027.4 / 1,677 tok/s | **163–169 / 704–726 / 1,152–1,180 / 1,741–1,809** tok/s |
-| 投机接受长度 AL / step | 3.87 / 20.95 ms | **3.88–3.91 / 17.51–17.76 ms**（MTP5） |
-| GSM8K（50 题） / GSM8K-100 | 49–50/50 | **48–50/50**；GSM8K-100 97–98/100 |
+| 单流 bench（512 tok，temp0，thinking off） | essay **96.3–98.7** / code **184.5–185.05** / chat **142.3–142.6** tok/s | essay **119–121** / code **234.9**（109 错峰）/ **227.9**（110） / chat **168–171** tok/s |
+| 并发 aggregate（c1 / c8 / c16 / c32） | 136.9 / 669.4 / 1,027.4 / 1,677 tok/s | **171 / 743 / 1,169 / 1,830** tok/s（109 终态验收） |
+| 投机接受长度 AL / step | 3.87 / 20.95 ms | **3.86–3.90 / 16.78–17.16 ms**（MTP5）；TTFT44 warm **132 ms（109）/ 142 ms（110）** |
+| GSM8K（50 题） / GSM8K-100 | 49–50/50 | **50/50**；GSM8K-100 97–100/100 |
 | GPQA-Diamond（198，thinking on，**不设 token 预算**，c8，temp0） | all-198 79.8%（158/198，20 个 1800s 超时）；**answered-only 88.8%（158/178）** | all-198 81.8%（162/198，12 个超时）；**answered-only 87.1%（162/186）** |
 | 长上下文 needle | 1M KV | 131K 10.4s / 262K 18.2–22.7s / **920K PASS（L2 内 needle@0.9）** / **4×161K PASS** |
 | 极限压测 | — | **2×920K PASS**（1.84M active tok，553s）；**32×131K PASS**（3.93M active tok ≈3.75×1M，314s） |
@@ -22,8 +22,8 @@
 > **200 tok/s 结论**：速度态 code 单流 185 tok/s（step 20.95ms）尚未达到 200（需 step ≈18.3ms）——Python 级优化已基本穷尽；
 > 进一步候选见文末「后续机会点」。
 
-> **容量态历史**：上表容量态为**第二轮（opt2）算子级优化终态**（2026-12-20，109/110 两机实测）；第一版容量态为 95.0/180.8/138.9 tok/s、c1/c8/c16/c32 = 140.4/665.0/1,090.9/1,689.3、step 19.55/19.68ms。
-> 第二轮相对第一版：**step 降 15.7–17.5%（21.23/21.07 → 17.51/17.73–17.76 ms）、单流 code +16.6~19.0%、并发 +6~16%**；栈与补丁见 §3.6。
+> **容量态历史**：上表容量态为**第三轮（Round-4）终态**（2026-12-20，109/110 两机实测）；第一版容量态为 95.0/180.8/138.9 tok/s、c1/c8/c16/c32 = 140.4/665.0/1,090.9/1,689.3、step 19.55/19.68ms。
+> 第二轮（§3.6）相对第一版：step 21.23/21.07 → 17.51/17.73–17.76 ms；**第三轮（§3.7）→ 109 step 16.78、code bench 234.9 tok/s（错峰口径）；110 step 17.15、code 227.9**。
 
 ---
 
@@ -97,7 +97,7 @@ bash deploy.sh --mode capacity --qsa-src ./qwen4-ascend-dva-kv --ip <HOST_IP> --
 ├── run_container.sh               # 见 configs/{speed,capacity}/run_container.sh
 ├── apply_p1b_v034.py              # 原有 P1b 补丁（每次 boot 重放，恢复 qsa.py/qsa_indexer.py）
 ├── apply_*.py                     # 本仓库 patches/ 的补丁（第一轮 12 个 §2.3 + 第二轮 opt2 19 个 §3.6.1）
-├── gdn_recurr_custom/ gdn_norm_custom/ gdn_conv_custom/ hc_catlass/   # 第二轮 assets/（AscendC .so + wrapper；§3.6.2）
+├── gdn_recurr_custom/ gdn_norm_custom/ gdn_conv_custom/ hc_catlass/ rg_shared_custom/   # 第二/三轮 assets/（AscendC .so + wrapper；§3.6.2/§3.7.1）
 ├── lib/libjemalloc.so.2           # 可选（LD_PRELOAD）
 └── cache/                         # 挂到容器 /root/.cache（torch_compile_cache）
 ```
@@ -385,6 +385,71 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 | AL A1（num_spec 5→6） | AL +6.9% 但 step +1.46ms → tok/s −1.0% → 回滚（A2 不建议） |
 | G5/G5b sampling、G3 单臂、remap-once v1/v2 | neutral/未生效 → 回滚（G6+G3 保留 headroom） |
 | 行税主线（~1.2µs/行） | 兑现率仅 0.2–0.5×（C17/glue/store/no-fill+gate 一致） |
+
+---
+
+## 3.7 第三轮（Round-4）——eager 尾融合 + RG/shared catlass 小 GEMM + TTFT T3（容量态，2026-12-20）
+
+> 第二轮（§3.6）之后的第三轮，目标「code 单流 230 tok/s」。**109 达成 234.9（错峰口径）**；110 227.9（接近未稳定）。两机同栈。
+> 本轮判据更新为「**精度不退化 + 并发不退化 + 净收益**即可并入」（不设 0.1ms 硬门槛）。
+
+### 3.7.1 新增补丁/资产（5 个补丁；均在 `configs/capacity/start.sh` 中按序 `--apply`）
+
+| 编号 | 脚本 | 作用 | env |
+|---|---|---|---|
+| eager-G5b | `apply_greedy_finalize.py` | greedy-only sampling 快路（skip resample；2-launch verify） | `Q4_GREEDY_FINALIZE=1` |
+| eager-tpl | `apply_q4_gbsa_meta_tpl_fast.py` | GBSA metadata template idx9 kernel int32/BLOCK16 快路（63→3µs） | 复用 `Q4_QSA_GBSA_META_TPL=1` |
+| eager-nofill | `apply_q4_no_fill.py` | 跳过 QSA `out.fill_(-1)` 全宽 2051（下游只读前 515 列） | `Q4_QSA_NO_FILL=1` |
+| RG/shared | `apply_q4_rg_shared_catlass.py` | 小 GEMM catlass：merged router+shared_gate_up W_cat 385→pad416 fp32-out；shared-down [rows,64]×[2048,64]；bit-exact | `Q4_RG_SHARED_CATLASS=1`；asset `assets/rg_shared_custom/` |
+| T3 | `apply_q4_dva_union_hoist.py` | DVA prefill union-batch L1-probe hoist（20→2 D2H sync）+ skip-zero；plugin-only | `Q4_DVA_UNION_HOIST` / `Q4_DVA_SKIP_ZERO`（default on） |
+
+> 实机 109/110 的 start.sh 中 `apply_q4_gbsa_meta_tpl_fast.py` / `apply_q4_rg_shared_catlass.py` / `apply_q4_dva_union_hoist.py` 是早前 apply 一次后持久化在容器写层（不在每次 boot 重放）；仓库版把 5 条都放进 start.sh（均幂等，便于新机复现；与 §3.6 的 hc 引导 hook 同理）。
+> T3 改的是上游 DVA 的 `/opt/qsa_dva/qsa_dva_plugin.py`，需先按 §3 安装 DVA。RG/shared 的 `.so` 在 `assets/rg_shared_custom/`。
+
+### 3.7.2 终态实测（容量态）
+
+| 指标 | **109** | **110** |
+|---|---:|---:|
+| start / plugin | `4ef0a795`/`4788f176` + plugin `92fe0e8e` | `3f3a08ee`/`54848090` + plugin `92fe0e8e` |
+| **code 单流 bench**（错峰 code-only×8 中位） | **234.9**（range 223.0–244.2；7/8 ≥231） | 227.9（range 220.3–238.8；3/8 ≥230） |
+| essay / chat（终态验收 r1–r12 中位） | 120.6 / 171.5 | 121.0 / 168.8 |
+| acc8 step 中位 / 均值 | 16.781 / 16.787 | 17.15 / 17.16 |
+| AL | 3.857 / 3.868 | 3.904 |
+| TTFT44 warm | 132.0 ms（−17.5） | 142.3 ms（−21.3） |
+| 并发 c1/c8/c16/c32（终态验收） | 171.0 / 742.85 / 1,168.55 / 1,830.35 | c1 175.4/171.6、c8 680.1/681.3、c16 1109.5/1110.7、c32 1772.7/1748.9 |
+| 质量 | GSM50 50/50、GSM100 97/100、needle 131K PASS、safety、verify ALL_OK | GSM50 50/50、GSM100 100/100、needle PASS、verify ALL_OK |
+
+- 累计 vs 第二轮终态（17.51 / 17.73–17.76）：109 step **−0.73ms（−4.2%）**、code +8.3%；110 step −0.58~−0.6ms、code ~+5.6%。
+- 口径：230 结论用**错峰/静默**（两台同时压测互扰约 −12 tok/s）；code bench 波动大（205–244）；acc8 稳健口径 16.78/17.15 vs「step≈16.51」仍差 0.3–0.5ms。
+
+### 3.7.3 方法学（本轮新教训）
+- restart 后 ~2min 冷瞬态（acc 前 2 批、conc c16/c32、bench r1–r2 偏高）→ A/B 须 warmup≥256tok 或丢前 2 批/首轮。
+- `acc_measure_any` 的 step = wall/drafts，含 prompt prefill → T3 的 acc8 −0.14 是 TTFT 折算，非 decode per-step。
+- prefix-cache 的 APC block=768 token：长 prompt「unique-nonce」若只在首块加 nonce，会被 block1+ 命中（1536 tok）→ 必须逐块唯一 filler + 核 `prefix_cache_hits_total` delta=0（真冷 1816 ≈1.13s@2084 tok）。
+- profiler 放大是**加性 per-block**（~0.12µs/block），不是统一倍率。
+
+### 3.7.4 第三轮否证 / 回滚（已实测，不要重复）
+
+| 项 | 结论 |
+|---|---|
+| DVA v4 shrink_cast（int64 positions + 尾截断 guard） | −0.06（未达 −0.10）→ 回滚（cast 部分 bit-exact 可 headroom） |
+| GDN 融合包（C2a+prep v2+arm2 tpl） | −0.005 → 回滚 |
+| target lm_head weight-only int8 | step +0.04、AL −0.054、GSM50 48/50 → 回滚 |
+| MTP fallback 两段式（0 ulp） | real neutral（−0.093 mean/−0.025 median）→ 回滚 |
+| draft lm_head WO8 off（AL 探针） | AL −0.041 → AL 线关闭 |
+| QSA LIv2 自研（per-head ReLU root-cause） | long-path 0.6–0.7ms@32K → 容量退化+行税 → 关闭 |
+| GMM T1（tiny-M scalar 削减） | tensor_list op bit-exact 但仅 −0.9µs → 否证/暂缓 |
+| HC_GEMV 冷态优化 | 生产冷读 1.55–1.66ms；NZ −0.058 → 关闭 |
+| mamba-align / TTFT T1-T2 / QSA tx 余项 | 关闭（≤0.3ms 或已 1×/step） |
+| DVA hoist 首版（cache key 含 per-layer dva_base） | no-op bug → 作废（修好=T3） |
+| 上游 #25183（GDN metadata reuse，followers=2） | TTFT flat → 回滚 |
+| 上游 #26755（GDN prefill boundary transpose） | A2 910B4 ≈0（仅 T≥4096）→ 否证 |
+
+### 3.7.5 下一轮候选（headroom）
+
+- 上游 vllm-ascend main P0/P1 剩余：`#26204`（union prefill metadata 跨层复用）、`#26964`、`#26377`、`#26924`、`#24626`（CANN `union_sparse_gen`）、`#22538`（HC prefill rows≥512）、`#25143`（shared gate add）、`#25858`（零排序 top-k/top-p，**条件候选**：仅非-greedy 采样；需先解 A2+CANN9.3 UB overflow）。
+- DVA castonly 0.055、LIv2 root-cause/asset、HC_GEMV int8、GMM T1 专项、110 code 差 2.1。
+- 战略选项：升级 `v0.35.0rc` / upstream-port 分支。
 
 ---
 

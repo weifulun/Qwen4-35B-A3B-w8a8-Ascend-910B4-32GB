@@ -22,22 +22,22 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 
 | 负载 | **速度态** | **容量态**（DVA17/mode6） |
 |---|---:|---:|
-| essay（散文） | **96.3–98.7** | **113.9–117.0** |
-| code（代码） | **184.5–185.05** | **215.4–216.9** |
-| chat（对话） | **142.3–142.6** | **163.9–171.1** |
+| essay（散文） | **96.3–98.7** | **119–121** |
+| code（代码） | **184.5–185.05** | **234.9**（109 错峰）/ **227.9**（110） |
+| chat（对话） | **142.3–142.6** | **168–171** |
 
-- 速度态：投机接受长度 AL **3.87**、step **20.95 ms**（PGO 镜像）；容量态（第二轮 opt2 终态）：AL **3.88–3.91**、step **17.51–17.76 ms**（MTP5），两机 109/110 实测。
-- **容量态第二轮**：step 21.23/21.07 → **17.51 / 17.73–17.76 ms（−15.7~17.5%）**、code +16.6~19.0%、并发 +6~16%（第一版容量态 95.0/180.8/138.9、step 19.55/19.68ms）；补丁/栈见 `v0.34.0rc/README.md §3.6`。
-- 200 tok/s 说明：容量态 code 已到 215–217 tok/s（step 17.5–17.8ms）；**230 tok/s 目标**需 step ≈15.8–17.0ms（AL≈3.90），尚差 −0.6~−1.7ms（见下文「后续机会点」）。
+- 速度态：投机接受长度 AL **3.87**、step **20.95 ms**（PGO 镜像）；容量态（第三轮终态）：AL **3.86–3.90**、step **16.78–17.16 ms**（MTP5），两机 109/110 实测。
+- **容量态第二轮（opt2）**：step 21.23/21.07 → 17.51 / 17.73–17.76 ms；**第三轮（2026-12-20）**：eager 尾 3 项（G5b+tpl_fast+no-fill）+ RG/shared catlass 小 GEMM + TTFT T3 → **109 step 16.781/16.787、code 单流 bench 234.9 tok/s**；110 step 17.15/17.16、code 227.9。补丁/栈见 `v0.34.0rc/README.md §3.6/§3.7`。
+- 口径：容量态最终数字采用**错峰/静默**测法（两机并行实测互相干扰约 −12 tok/s）；code bench 波动大（205–244），109 中位 234.9（8 轮，7/8 ≥231）、110 中位 227.9（3/8 ≥230）；若按「step≈16.51 才 230」的换算口径，acc8 16.78/17.15 仍差 0.3–0.5ms。
 
 ### 并发聚合吞吐（tok/s，512 token 输出）
 
 | 并发 | **速度态** | **容量态** |
 |---|---:|---:|
-| c1 | 136.9 | **163–169** |
-| c8 | 669.4 | **704–726** |
-| c16 | 1,027.4 | **1,152–1,180** |
-| c32 | 1,677 | **1,741–1,809** |
+| c1 | 136.9 | **171** |
+| c8 | 669.4 | **743** |
+| c16 | 1,027.4 | **1,169** |
+| c32 | 1,677 | **1,830** |
 
 ### KV 容量 / 显存
 
@@ -64,7 +64,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 
 | 数据集 | 速度态 | 容量态 | 参照 |
 |---|---:|---:|---|
-| GSM8K（50 题） | 49–50/50 | 49/50 | — |
+| GSM8K（50 题） / 100 题 | 49–50/50 | **50/50**；100 题 97–100/100 | — |
 | **GPQA-Diamond**（198 题，thinking on，**不设 token 预算**，c8，temp0） | all-198 79.8%（158/198；20 个 1800s 超时）；**answered-only 88.8%（158/178）** | all-198 81.8%（162/198；12 个超时）；**answered-only 87.1%（162/186）** | 官方 Qwen4-35B-A3B GPQA-Diamond ≈ **86.9%**（EvalScope/模型卡口径） |
 
 → 两形态 answered-only 与官方 86.9% 在 ±5.5pp 噪声内一致：**无精度损失证据**（含 `ssm-bf16` 与 DVA 压缩 KV）。
@@ -95,7 +95,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 
 | | **速度态** | **容量态** |
 |---|---|---|
-| 基础 | 均为：PGO 镜像（CPython 3.12.13 PGO+LTO）+ vllm-ascend v0.34.0rc1 + 12 项源补丁（C3,C4,C5,C5b,C6,C7,C7b,C9,C10,C15,C17,C20）+ C19 `FULL_AND_PIECEWISE`+`max_prefill=4096` + `--mamba-ssm-cache-dtype bfloat16` + MTP5 + 1M/seqs32/block768/util0.88；**容量态另含第二轮 opt2 19 个补丁/资产（`v0.34.0rc/README.md §3.6`）** | 同左 |
+| 基础 | 均为：PGO 镜像（CPython 3.12.13 PGO+LTO）+ vllm-ascend v0.34.0rc1 + 12 项源补丁（C3,C4,C5,C5b,C6,C7,C7b,C9,C10,C15,C17,C20）+ C19 `FULL_AND_PIECEWISE`+`max_prefill=4096` + `--mamba-ssm-cache-dtype bfloat16` + MTP5 + 1M/seqs32/block768/util0.88；**容量态另含第二轮 opt2 19 个补丁/资产（§3.6）+ 第三轮 5 个补丁/资产（§3.7：eager3、RG/shared catlass、TTFT T3）** | 同左 |
 | 额外 | — | DVA Phase-2b **DVA17/mode6**：`QWEN4_QSA_DVA_OFFLOAD=1`、`DVA_GB=17`、`HBM_BLOCKS=800`、`KV_MODE=6`（HYB_K4V4）、`GDN=864`、`PLE=512`、`SCRATCH_MB=640`；宿主 `vm.nr_hugepages=70656`；上游 `ShabbyWhineYear/qwen4-ascend-dva-kv` 的 15 源补丁 + plugin + AscendC kernels + shim |
 | 适合 | 单流最快、短/中 prompt、低宿主内存占用 | 大 KV 容量、长上下文/高并发（32×131K） |
 | 代价 | KV 仅 1.41×@1M | ≤4K prefill 慢 4–6×、需 138 GiB 宿主大页 + DVA 组件 |
@@ -120,11 +120,14 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 `--renderer-num-workers 8`（prefill 慢 3×）、grid8192、`weight_nz_mode=2`、`HCCL_ALGO=NHR_V1`、`OMP_PROC_BIND=true`、
 MTP K7、DFlash2 Phase-1（AL 3.98、step 33.3ms）、C21/C22、**外部 DRAM KV 池叠加 DVA17（block-size 断言，不兼容）**等。
 **第二轮 opt2 否证/回滚**（详见 `v0.34.0rc/README.md §3.6.4`）：QSA fused projection、H1a-F1 input_batch 融合、MTP fused norm+rope（D2 家族：108 parity 失败）、HC 部分融合、C2a（−0.075~−0.09 headroom）、C3、DVA gather v3、arm2 tpl、store×2、no-fill+gate、C17 prep fusion（−0.04）、MoE glue 合臂（−0.03）、index_share（GSM100 95/96）、**AL A1（num_spec 5→6：AL +6.9% 但 step +1.46ms → tok/s −1.0%）** 等。
+**第三轮（Round-4）否证/回滚**（详见 `v0.34.0rc/README.md §3.7.4`）：DVA shrink_cast（−0.06）、GDN 融合包（C2a+prep+arm2，−0.005）、target lm_head int8、MTP two-stage bit-exact（neutral）、WO8-off（AL 无提升）、LIv2 自研（long-path 无解+行税）、GMM T1（scalar 削减）、HC_GEMV 冷态 NZ（−0.058）、mamba-align、DVA hoist 首版 no-op、TTFT T1/T2、上游 #25183 / #26755 等。
 
 ## 后续优化机会点
-见 [`v0.34.0rc/NEXT-OPPORTUNITIES.md`](v0.34.0rc/NEXT-OPPORTUNITIES.md) 与 `v0.34.0rc/README.md §3.6`：
-- **冲 230 tok/s（容量态终态 17.51ms/AL≈3.90 → 需 step 15.8–17.0ms，差 −0.6~−1.7ms）**：行数融合包（generic/C17 族、MoE glue、HC 部分融合；注意行税兑现率 0.2–0.5×，须成包）、cannop-qsa LIv2 / dense sc≥512、DVA v4 castonly、C2a+arm2 并入包、eager 尾、skinny GEMM；
-- **其它**：KV fp8（被 GBSA dtype 检查阻塞，需 CANN）、DFlash2（需平台级 draft metadata in-graph）、static kernel（需 CANN 修复）、AL 类（需先压 step 或换大算子）、GPQA 评测 timeout/budget 口径等。
+**230 tok/s 已于 109 达成（code 单流 bench 234.9，错峰口径）；110 227.9（差 2.1，≥230 3/8）。** 下一轮候选：
+- 上游 vllm-ascend main P0/P1 剩余：`#26204`（union prefill metadata 跨层复用）、`#26964`（draft get_top_tokens）、`#26377`、`#26924`、`#24626`（CANN `union_sparse_gen`，op 已确认存在）、`#22538`（HC prefill rows≥512）、`#25143`（shared gate add）、`#25858`（零排序 top-k/top-p，**条件候选**：仅非-greedy 采样有收益，需先解 A2+CANN9.3 UB overflow）；
+- DVA castonly headroom 0.055、LIv2 root-cause/asset、HC_GEMV int8 长线、GMM T1 专项（scalar 削减，1–2 天）；
+- 战略选项：升级到 `v0.35.0rc` / upstream-port 分支（一次拿到 Qwen4Exp 完整系列，但需要重放 31+ 补丁）。
+- 其它：KV fp8（被 GBSA dtype 检查阻塞，需 CANN）、DFlash2（需平台级 draft metadata in-graph）、static kernel（需 CANN 修复）、GPQA 评测 timeout/budget 口径等。
 
 ## 引用与声明（摘要）
 - **ShabbyWhineYear/qwen4-ascend-dva-kv**（Apache-2.0，pin `1df3094b6993`）—— 容量态的 DVA 分层 KV（plugin/AscendC kernels/15 源补丁/shim）；**本仓库只引用并给出安装配置，不重分发其源码**。

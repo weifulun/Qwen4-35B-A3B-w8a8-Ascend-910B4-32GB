@@ -45,6 +45,7 @@ python3 -c "import json;d=json.load(open('$MODEL_PATH/config.json'));print('[sta
 ls "$MODEL_PATH"/quant_model_description.json >/dev/null && echo "[start.sh] ModelSlim signature present"
 
 python3 /workspace/deploy/apply_p1b_v034.py --apply 2>/dev/null || echo "[hotpatch] p1b skipped"
+python3 /workspace/deploy/apply_q4_no_fill.py --apply 2>/dev/null || echo "[q4-qsa-nofill] skipped"
 python3 /workspace/deploy/apply_c3_mtp_hidden_copy.py --apply 2>/dev/null || echo "[c3] skipped"
 python3 /workspace/deploy/apply_c4_routing_cumsum.py --apply 2>/dev/null || echo "[c4a] skipped"
 python3 /workspace/deploy/apply_fast_expert_mask.py --apply 2>/dev/null || echo "[c5] skipped"
@@ -59,15 +60,19 @@ python3 /workspace/deploy/apply_gdn_meta_cache.py --apply 2>/dev/null || echo "[
 python3 /workspace/deploy/apply_gbsa_count_fast.py --apply 2>/dev/null || echo "[gbsa-cnt] skipped"
 python3 /workspace/deploy/apply_q4_li_meta_zero.py --apply 2>/dev/null || echo "[li-meta-zero] skipped"
 python3 /workspace/deploy/apply_q4_gbsa_meta_tpl.py --apply 2>/dev/null || echo "[gbsa-meta-tpl] skipped"
+python3 /workspace/deploy/apply_q4_gbsa_meta_tpl_fast.py --apply 2>/dev/null || echo "[gbsa-meta-tpl-fast] skipped"
 python3 /workspace/deploy/apply_q4_qsa_compress_fast.py --apply 2>/dev/null || echo "[qsa-compress-fast] skipped"
 python3 /workspace/deploy/apply_q4_gbsa_meta_lut.py --apply 2>/dev/null || echo "[gbsa-meta-lut] skipped"
 python3 /workspace/deploy/apply_q4_dva_dense_attn.py --apply 2>/dev/null || echo "[q4-dva-dense-attn] skipped"
+python3 /workspace/deploy/apply_q4_dva_union_hoist.py --apply 2>/dev/null || echo "[q4-dva-union-hoist] skipped"
 python3 /workspace/deploy/apply_gdn_merged_proj.py --apply 2>/dev/null || echo "[gdn-merged-proj] skipped"
 python3 /workspace/deploy/apply_npug_capture_limit.py --apply 2>/dev/null || echo "[npug-cap] skipped"
 python3 /workspace/deploy/apply_q4_shared_fused.py --apply 2>/dev/null || echo "[q4-shared-fused] skipped"
 python3 /workspace/deploy/apply_q4_moe_router_gateup.py --apply 2>/dev/null || echo "[q4-router-gateup] skipped"
+python3 /workspace/deploy/apply_q4_rg_shared_catlass.py --apply 2>/dev/null || echo "[q4-rg-shared-catlass] skipped"
 python3 /workspace/deploy/apply_draft_lmhead_wo8.py --apply 2>/dev/null || echo "[draft-lmhead-wo8] skipped"
 python3 /workspace/deploy/apply_greedy_argmax_npu.py --apply 2>/dev/null || echo "[greedy-argmax-npu] skipped"
+python3 /workspace/deploy/apply_greedy_finalize.py --apply 2>/dev/null || echo "[greedy-finalize] skipped"
 python3 /workspace/deploy/apply_fused_vocab_embed.py --apply 2>/dev/null || echo "[fused-vocab-embed] skipped"
 python3 /workspace/deploy/apply_fused_ag_layout.py --apply 2>/dev/null || echo "[fused-ag-layout] skipped"
 python3 /workspace/deploy/apply_ple_conv_wtap_cache.py --apply 2>/dev/null || echo "[ple-wtap-cache] skipped"
@@ -83,6 +88,7 @@ export Q4_QSA_GBSA_META_TPL=1
 export Q4_QSA_COMPRESS_FAST=1
 export Q4_QSA_LI_META_ZERO=1
 export Q4_QSA_GBSA_META_LUT=1
+export Q4_QSA_NO_FILL=1
 export Q4_QSA_DVA_DENSE_ATTN=1
 export Q4_MOE_SHARED_FUSED=1
 export Q4_MOE_ROUTER_GATEUP=1
@@ -92,7 +98,9 @@ export Q4_DRAFT_LMHEAD_WO8=1
 export Q4_GREEDY_ARGMAX_NPU=1
 export Q4_PLE_WTAP_CACHE=1
 export Q4_FUSED_VOCAB_EMBED=1
+export Q4_GREEDY_FINALIZE=1
 export Q4_FUSED_AG_LAYOUT=1
+export Q4_RG_SHARED_CATLASS=1
 # [dvakv phase2a] QSA Tiered DVA pure-HBM compressed KV (KV_MODE=1 INT8_G32; DVA_GB=0)
 export QWEN4_QSA_DVA_OFFLOAD=1
 export QWEN4_QSA_DVA_GB=17

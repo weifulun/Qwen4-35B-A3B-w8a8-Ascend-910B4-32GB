@@ -23,6 +23,7 @@
 > 第二轮（§3.6）：step 21.23/21.07 → 17.51/17.73–17.76 ms；**第三轮（§3.7）**：109 step 16.78、code bench 234.9 tok/s（错峰口径）、110 step 17.15、code 227.9；
 > **第四轮（§3.8）**：保留 DVA17 + vLLM 原生 KV offload（L1-only）→ reload 一致、`external_prefix_cache_hits` 1536/req；
 > **第五轮（§3.9）**：`--kv-offloading-size 256`（32 GiB/rank）+ connector fastpath（A1/A2/A3）→ clean warm acc 17.25/17.45 ≈ base、decode-step 16.93；前缀内容容量 **7,537,925 tokens（≈7.19×@1M，+33.7%）**。
+> **第六轮（§3.10）**：109 S9（`Q4_QSA_COMPRESS_FAST=0`）修 c8 prefill（0.565→0.19 s/req）→ **c8 969.1（+10–11%，C8 Base 963 达标）**；code-only×8 234.2；HC int8/W8A8-GDN/D1 CANN/LIv2 等否证或 headroom。
 
 ---
 
@@ -536,6 +537,48 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **判据**：health 后 warm 60–90s / 2–3×512 请求；**acc 排在 reload/长请求测试之前**（或 reload 后 warm ≥2–3 min）；acc8×2 弃前 2 轮；同时记录 `decode_time/drafts`（decode-step）与 wall-step/AL/tps；
 - **F3 账更正**：`2481 / 1,898,917` 正确（Mamba `sliding_window=1` 仅末 chunk：2-chunk reload 每 worker = 2×9,191,424 + 1×4,653,056 = 23,035,904，×8 = 184,287,232 精确）；「2983」为 2-chunk 总÷2 的误算，已撤；实际 pinned 25.17 GiB/rank（worker_kv 把 30 个 GDN 层名 vs canonical 10 slots 去重，虚高 ~27%）；
 - 下窗可选：F3-v3 去重（→3153 chunks / 2,413,255 tokens / 有效 31.99 GiB/rank / 总 8,052,263，+42.8%）。
+
+---
+
+## 3.10 第六轮（Round-7）—— S9：关闭 fast compress 修 109 c8 prefill / c8 +10–11%（容量态，2026-12-20）
+
+### 3.10.1 发现与修复
+
+- 109 独有的 `apply_q4_qsa_compress_fast.py`（`Q4_QSA_COMPRESS_FAST=1`）fast compress kernel 在 **prefill 大 rows（352/704）反退化**：
+  c8 prefill **0.565 → 0.186–0.192 s/req**（warm 0.211）；110 无该 patch、走原 kernel 0.203。
+- 修法（config-only）：**`export Q4_QSA_COMPRESS_FAST=0`**（patch 保留、env=0 走原 kernel）→ 109 终态 start `66c1c279`；
+  110（无该 patch）无需动。
+
+### 3.10.2 实测（109；S9 落地后，warm）
+
+| 项 | 值 |
+|---|---|
+| 单流主判（code-only×8 中位 warm） | **234.2**（bench.py code r1–r8 中位 228.7 交叉） |
+| 并发 code c1/c4/c8 | 227.6 / 587.8 / **959.2–979.0**（c8 +10–11% vs 872–880；**C8 Base 963 达标**） |
+| c8 prefill | 0.186–0.192 s/req（vs 0.565） |
+| warm acc8×2 | 17.0–17.1；AL 3.8–3.93；verify ALL_OK |
+
+### 3.10.3 否证 / headroom（本轮实测；勿重做）
+
+- **HC_GEMV int8**（108 micro −0.55ms 潜力）：E2E v1–v4 四连坑——hook 包基类（HC 用 subclass `AscendUnquantizedLinearMethod`）→ Dynamo `int(SymInt)` 特化 token 维 → int8 Mmad **M-tile=32 行**（rows>32 只算前 32 行）→ v4 rows>32 bf16 fallback 链慢于原 `_hc_catlass` → **E2E 负**（bench 213.1 vs 218.3、c4 −5%、c8 −10%）→ 回退，记 headroom。
+- **W8A8-GDN overlay**：否证（实测 +1.06–1.66ms/step 变慢；「−1.6ms」为误读）。
+- **GMM T1 / K6–K7**：否证；**#24952** 降级 P3。
+- **D1 dense vs CANN GBSA**：**dense 胜**（CANN c4 −4~−6%、c8 −2~−5%）→ 保 `Q4_QSA_DVA_DENSE_ATTN=1`。
+- **LIv2 短折叠**：回滚（单流 0%、c8 +2.5% 噪声；needle FAIL 根因 hint 的 `seq_lens_cpu` 是 chunk 级 → 长 ctx 误开）→ headroom（需总长 gate）。
+- **connector/offload 固定开销**（Arm A：C 全栈仅删 `--kv-offloading-size`）：**C1-only +1.5–3%**（warm acc 17.74→16.03；c4/c8 步长不变）；**pin 排除**（`Q4_KV_OFFLOAD_PIN=0` ≈ C）；connector Python 仅 **0.15–0.16ms/step**（sched 73µs + worker 75–90µs）；余额在 NPU/同步 → headroom；pageable reload 可用（load 0.344s，+6%）；lean v2（env `Q4_KV_OFFLOAD_C_LEAN=1`）headroom。
+- 未做/未测：rows-gated fast compress（`Q4_QSA_COMPRESS_FAST_MAX_ROWS=128`，108 16/16 验证过、未上机）；109 trace（S9 后）未采；配置/调度扫参、cudagraph sizes、MTP@conc、prefix-retention、F3-v3 留后续。
+
+### 3.10.4 C1 250 口径与现状
+
+- **主判 = code-only×8 中位（warm）**；bench.py code r1–r8 中位（warm）交叉。
+- 109 post-S9 **234.2 → 距 250 差 +6.8%**；110 C256 bench 218.3 交叉（code-only 209.3 偏冷/噪声）→ +14.5%。
+- 本轮候选叠加未达 250（HC int8 未兑现；其余小项约 +1–2%）；剩余：trace decode 微项、上游小项、A1+A2 DVA gather、A4 union host。
+
+### 3.10.5 资产：RG/shared small-GEMM catlass 源码（TP4 自行编译）
+
+- 源码 + build 脚本见 [`assets/src/rg_shared_custom/`](assets/src/rg_shared_custom/)（README 含 TP4 的 shape/tile 调整与重编步骤）。
+- 预编译 `.so`（`assets/rg_shared_custom/hc_sm_gemm_ops.so`，sha `c3c699d5…`）只对应 **TP8** shape：RG `K=2048,N=385`（pad 416）→ variant 1；shared-down `K=64,N=2048` → variant 7。
+  **TP4** 须按本机单 rank shape 改 `rg_shared_custom.py` 常量/guard 与 `hc_gemv_variants.cpp` 的 tile 变体后 `bash build.sh` 重编（不匹配时 guard 自动回退原路径，不崩但无收益）。
 
 ---
 

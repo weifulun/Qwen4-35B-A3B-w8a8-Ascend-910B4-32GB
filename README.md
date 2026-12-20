@@ -30,6 +30,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 - **容量态第二轮（opt2）**：step 21.23/21.07 → 17.51 / 17.73–17.76 ms；**第三轮（Round-4）**：eager 尾 3 项（G5b+tpl_fast+no-fill）+ RG/shared catlass 小 GEMM + TTFT T3 → **109 step 16.781/16.787、code 单流 bench 234.9 tok/s**；110 step 17.15/17.16、code 227.9。补丁/栈见 `v0.34.0rc/README.md §3.6/§3.7`。
 - 口径：最终数字采用**错峰/静默**测法（两机并行实测互相干扰约 −12 tok/s）；code bench 波动大（205–244），109 中位 234.9（8 轮，7/8 ≥231）、110 中位 227.9（3/8 ≥230）。
 - **第四轮（Round-5）**：保留 DVA17 + 启用 vLLM 原生 KV offload（L1-only；`--kv-offloading-size 128` → 16 GiB/rank）→ reload 一致、`external_prefix_cache_hits` 1536/req；**第五轮（Round-6）**：`--kv-offloading-size 256`（**32 GiB/rank**）+ connector fastpath（A1/A2/A3）；**clean warm acc 17.25/17.45 🗲 base（109 16.99）**、decode-step 16.93；+3.5ms 成因已定位（冷瞬态 ~2ms 测量口径 + connector 真开销 1.5–2ms，fastpath 修）；方法学：acc/bench 门禁须 warmup（health 后 60–90s；reload 后 ≥2–3min；弃前 2 轮；decode_time/drafts 交叉）。见 `v0.34.0rc/README.md §3.8/§3.9`。
+- **第六轮（Round-7）**：**109 S9 修复** —— `export Q4_QSA_COMPRESS_FAST=0`（fast compress kernel 在 prefill 大 rows 反退化：c8 prefill 0.565→0.186–0.192 s/req）→ **109 conc code c8 959–979（+10–11%）→ C8 Base 963 达标**；c1 中性。否证/headroom：HC_GEMV int8（v1–v4 E2E 负）、W8A8-GDN overlay（反慢）、GMM T1、K6/K7、#24952 P3、D1 dense 胜（CANN 慢）、LIv2（单流 0%）、connector/offload C1 +1.5–3% 归因（pin 排除、Python 0.15–0.16ms/step）；见 `v0.34.0rc/README.md §3.10`。
 
 ### 并发聚合吞吐（tok/s，512 token 输出）
 
@@ -121,12 +122,13 @@ MTP K7、DFlash2 Phase-1（AL 3.98、step 33.3ms）、C21/C22、**外部 DRAM KV
 **第二轮 opt2 否证/回滚**（详见 `v0.34.0rc/README.md §3.6.4`）：QSA fused projection、H1a-F1 input_batch 融合、MTP fused norm+rope（D2 家族：108 parity 失败）、HC 部分融合、C2a（−0.075~−0.09 headroom）、C3、DVA gather v3、arm2 tpl、store×2、no-fill+gate、C17 prep fusion（−0.04）、MoE glue 合臂（−0.03）、index_share（GSM100 95/96）、**AL A1（num_spec 5→6：AL +6.9% 但 step +1.46ms → tok/s −1.0%）** 等。
 **第三轮（Round-4）否证/回滚**（详见 `v0.34.0rc/README.md §3.7.4`）：DVA shrink_cast（−0.06）、GDN 融合包（C2a+prep+arm2，−0.005）、target lm_head int8、MTP two-stage bit-exact（neutral）、WO8-off（AL 无提升）、LIv2 自研（long-path 无解+行税）、GMM T1（scalar 削减）、HC_GEMV 冷态 NZ（−0.058）、mamba-align、DVA hoist 首版 no-op、TTFT T1/T2、上游 #25183 / #26755 等。
 **第四/五轮（Round-5/6）否证/回滚**（详见 `v0.34.0rc/README.md §3.8.4/§3.9`）：DVA-off + native offload（B：acc +2.87ms、容量 −54% → 判负）、外部 KV 池 × DVA17（不兼容）、DVA L2 复用为 offload 池（重写 DVA，不做）、`QWEN4_QSA_DVA_GB=16` 只到 15.88GiB（用 `QWEN4_QSA_DVA_MAX_BLOCKS=7154` 才是精确 16.00GiB）；F3「2983」为 2-chunk 总÷2 的误算（2481/1,898,917 正确；Mamba 仅末 chunk）。
+- **第六轮（Round-7）否证/回滚**（详见 `v0.34.0rc/README.md §3.10`）：**HC_GEMV int8**（108 micro −0.55ms 潜力，E2E v1–v4 四连坑后 v4 仍负：bench 213.1、c4 −5%、c8 −10% → 回退 headroom）、**W8A8-GDN overlay**（实测 +1.06–1.66ms 变慢，非 −1.6ms）、**GMM T1**、**K6/K7**、**#24952**（P3）、**D1 dense vs CANN GBSA**（dense 胜，CANN c4 −4~−6%/c8 −2~−5%）、**LIv2 短折叠**（单流 0%/c8 +2.5% 噪声，hint 需总长 gate）、**connector/offload 固定开销**（C1-only +1.5–3%；pin 排除；Python 0.15–0.16ms/step；余在 NPU/同步 → headroom）。
 
 ## 后续优化机会点
 - **F3-v3（GDN 别名去重）**：→ 3153 chunks / 2,413,255 tokens / 有效 pinned 31.99 GiB/rank / 总 8,052,263（+42.8%）；
 - **connector 残余 1.5–2ms**、**reload 后 2–3min 恢复期**、**prefix-retention**（长 prompt 重复请求 GPU 命中、免 CPU load 0.3s/2 chunks）；
 - 上游 vllm-ascend main P0/P1 剩余：`#26204`（union prefill metadata 跨层复用）、`#26964`（draft get_top_tokens）、`#26377`、`#26924`、`#24626`（CANN `union_sparse_gen`）、`#22538`（HC prefill rows≥512）、`#25143`（shared gate add）、`#25858`（零排序 top-k/top-p，条件候选，需先解 A2+CANN9.3 UB overflow）；
-- DVA castonly headroom 0.055、LIv2 root-cause/asset、HC_GEMV int8 长线、GMM T1 专项；战略选项：升级 `v0.35.0rc` / upstream-port 分支；
+- Round-7 剩余机会：**trace decode 微项**（bs1/4/8 分桶）、**A1+A2 DVA gather**（c4/c8 +0.8–1.1%）、**A4 union host**（TTFT −10–20ms 长/C4-C8）、**rows-gated fast compress**（`Q4_QSA_COMPRESS_FAST_MAX_ROWS=128`；保 c1 收益+修 c8）、**HC int8 重做**（rows>32 fallback 应走原 `_hc_catlass`）、**110 c8**（trace rows 大项；#27093 gated）、**109 调度扫参**（cudagraph sizes、max_num_batched_tokens）、**prefix-retention/F3-v3**；战略选项：升级 `v0.35.0rc` / upstream-port 分支；
 - 其它：KV fp8（被 GBSA dtype 检查阻塞，需 CANN）、DFlash2（需平台级 draft metadata in-graph）、static kernel（需 CANN 修复）、GPQA 评测 timeout/budget 口径等。
 
 ## 引用与声明（摘要）

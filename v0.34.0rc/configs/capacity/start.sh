@@ -65,6 +65,10 @@ python3 /workspace/deploy/apply_q4_qsa_compress_fast.py --apply 2>/dev/null || e
 python3 /workspace/deploy/apply_q4_gbsa_meta_lut.py --apply 2>/dev/null || echo "[gbsa-meta-lut] skipped"
 python3 /workspace/deploy/apply_q4_dva_dense_attn.py --apply 2>/dev/null || echo "[q4-dva-dense-attn] skipped"
 python3 /workspace/deploy/apply_q4_dva_union_hoist.py --apply 2>/dev/null || echo "[q4-dva-union-hoist] skipped"
+python3 /workspace/deploy/apply_kvoff_c_plugin.py --apply 2>/dev/null || echo "[kvoff-c-plugin] skipped"
+python3 /workspace/deploy/apply_kvoff_c_connector.py --apply 2>/dev/null || echo "[kvoff-c-connector] skipped"
+python3 /workspace/deploy/apply_kvoff_c_config.py --apply 2>/dev/null || echo "[kvoff-c-config] skipped"
+python3 /workspace/deploy/apply_kvoff_c_scheduler.py --apply 2>/dev/null || echo "[kvoff-c-scheduler] skipped"
 python3 /workspace/deploy/apply_gdn_merged_proj.py --apply 2>/dev/null || echo "[gdn-merged-proj] skipped"
 python3 /workspace/deploy/apply_npug_capture_limit.py --apply 2>/dev/null || echo "[npug-cap] skipped"
 python3 /workspace/deploy/apply_q4_shared_fused.py --apply 2>/dev/null || echo "[q4-shared-fused] skipped"
@@ -127,6 +131,7 @@ exec vllm serve "$MODEL_PATH" \
   --max-num-batched-tokens "${MAX_NUM_BATCHED_TOKENS:-16384}" --gpu-memory-utilization "$GPU_MEM_UTIL" \
   --block-size "$BLOCK_SIZE" \
   --mamba-ssm-cache-dtype bfloat16 \
+  --kv-offloading-size 128 \
   --enable-prefix-caching --async-scheduling \
   --enable-auto-tool-choice --tool-call-parser qwen3_xml --reasoning-parser qwen3 \
   --engram-config '{"cpu_offload":true,"dp_shared_memory":false}' \

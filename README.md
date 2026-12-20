@@ -29,6 +29,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 - 速度态：投机接受长度 AL **3.87**、step **20.95 ms**（PGO 镜像）；容量态（第三轮终态）：AL **3.86–3.90**、step **16.78–17.16 ms**（MTP5），两机 109/110 实测。
 - **容量态第二轮（opt2）**：step 21.23/21.07 → 17.51 / 17.73–17.76 ms；**第三轮（2026-12-20）**：eager 尾 3 项（G5b+tpl_fast+no-fill）+ RG/shared catlass 小 GEMM + TTFT T3 → **109 step 16.781/16.787、code 单流 bench 234.9 tok/s**；110 step 17.15/17.16、code 227.9。补丁/栈见 `v0.34.0rc/README.md §3.6/§3.7`。
 - 口径：容量态最终数字采用**错峰/静默**测法（两机并行实测互相干扰约 −12 tok/s）；code bench 波动大（205–244），109 中位 234.9（8 轮，7/8 ≥231）、110 中位 227.9（3/8 ≥230）；若按「step≈16.51 才 230」的换算口径，acc8 16.78/17.15 仍差 0.3–0.5ms。
+- **第四轮（Round-5，2026-12-20）**：保留 DVA17 + 启用 vLLM 原生 KV offload（`--kv-offloading-size 128` → 16 GiB/rank，L1-only：只卸载 QSA-main 的 L1 800 块，L2 6702 留在 DVA host 层）。110 终态 C：offload 真实工作（reload CPU_to_GPU 184.287MB/req、`external_prefix_cache_hits` 1536/req、hash 一致）；prefix 内容容量 5,639,008 → 6,588,084 tokens（≈6.29×@1M，+16.9%）。caveats：F3 sizing 双计（1240→1491，有效 13.3→16GiB/rank）、acc +3.5ms（CPU load prefill 语义；AL 3.833≈基未退化）、bench essay −3.7%/code −6.2%、GSM50 49/50、GSM100 96/100；见 `v0.34.0rc/README.md §3.8`。
 
 ### 并发聚合吞吐（tok/s，512 token 输出）
 
@@ -49,6 +50,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 | L1 / L2 | 17.30 GiB HBM | L1 6.45 GiB（614K tok BF16 零拷贝）+ L2 16.87 GiB/卡（WHT-4bit 3.20×） |
 | HBM KV 占用/卡 | — | 11.67 GiB（npu-smi 余 ~5.6 GB） |
 | 宿主 hugepages | — | 138 GiB（70,656×2MB，`DVA_GB=17`/卡；DVA8 档 66 GiB） |
+| **+ CPU offload tier（Round-5 C）** | — | **+949,076 tok @ 1240 chunks / 16 GiB per rank（名义；有效 13.3 GiB，F3 修后 1491/1.141M）**；L1-only（QSA-main b<800）；总 **6,588,084 tok ≈6.29×@1M** |
 
 ### 长上下文 / 极限压测（容量态）
 
@@ -95,7 +97,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 
 | | **速度态** | **容量态** |
 |---|---|---|
-| 基础 | 均为：PGO 镜像（CPython 3.12.13 PGO+LTO）+ vllm-ascend v0.34.0rc1 + 12 项源补丁（C3,C4,C5,C5b,C6,C7,C7b,C9,C10,C15,C17,C20）+ C19 `FULL_AND_PIECEWISE`+`max_prefill=4096` + `--mamba-ssm-cache-dtype bfloat16` + MTP5 + 1M/seqs32/block768/util0.88；**容量态另含第二轮 opt2 19 个补丁/资产（§3.6）+ 第三轮 5 个补丁/资产（§3.7：eager3、RG/shared catlass、TTFT T3）** | 同左 |
+| 基础 | 均为：PGO 镜像（CPython 3.12.13 PGO+LTO）+ vllm-ascend v0.34.0rc1 + 12 项源补丁（C3,C4,C5,C5b,C6,C7,C7b,C9,C10,C15,C17,C20）+ C19 `FULL_AND_PIECEWISE`+`max_prefill=4096` + `--mamba-ssm-cache-dtype bfloat16` + MTP5 + 1M/seqs32/block768/util0.88；**容量态另含第二轮 opt2 19 个补丁/资产（§3.6）+ 第三轮 5 个补丁/资产（§3.7：eager3、RG/shared catlass、TTFT T3）+ 第四轮 kvoff-c 4 补丁 + `--kv-offloading-size 128`（§3.8）** | 同左 |
 | 额外 | — | DVA Phase-2b **DVA17/mode6**：`QWEN4_QSA_DVA_OFFLOAD=1`、`DVA_GB=17`、`HBM_BLOCKS=800`、`KV_MODE=6`（HYB_K4V4）、`GDN=864`、`PLE=512`、`SCRATCH_MB=640`；宿主 `vm.nr_hugepages=70656`；上游 `ShabbyWhineYear/qwen4-ascend-dva-kv` 的 15 源补丁 + plugin + AscendC kernels + shim |
 | 适合 | 单流最快、短/中 prompt、低宿主内存占用 | 大 KV 容量、长上下文/高并发（32×131K） |
 | 代价 | KV 仅 1.41×@1M | ≤4K prefill 慢 4–6×、需 138 GiB 宿主大页 + DVA 组件 |

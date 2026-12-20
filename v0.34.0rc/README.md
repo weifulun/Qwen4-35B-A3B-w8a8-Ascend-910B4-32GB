@@ -453,6 +453,54 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 
 ---
 
+## 3.8 第四轮（Round-5）——保留 DVA17 + vLLM 原生 KV offload（`--kv-offloading-size 128`，16 GiB/rank，L1-only）（2026-12-20）
+
+> 目标：在**不动 DVA17 容量层**（5,639,008 tokens / 5.38×@1M）的前提下启用 vLLM 原生 CPU offload
+> （`--kv-offloading-size 128` → TP 总和 128 GiB = **16 GiB/rank**）。**110 为 C 终态**（109 保持 Round-4 终态未动）。
+
+### 3.8.1 为什么之前「不适配」（两层硬冲突）
+
+1. **DVA 分层布局**：offload connector 的 `_make_int8_block_view` 要求每层 `num_blocks×factor` 个 device 物理页；
+   DVA 的 QSA_MAIN 只有 L1 800 块（800×6=4800 页），L2 6702 块在 **host DVA slab**（K4V4 压缩、dva_base 寻址、非 device tensor）→
+   `ValueError: KV cache tensor has too few physical blocks: shape=(4800,128,1,256), num_blocks=7502, physical_blocks_per_manager_block=6`。
+   （关掉 DVA（`QWEN4_QSA_DVA_OFFLOAD=0`）可绕过——但 acc step +2.87ms、容量 −54% → 不采用。）
+2. **Qwen4 交错 K/V**（DVA-off 时暴露）：`make_qsa_kernel_page_cache` 的 (key,value) 是 K/V 交错 kernel-page（stride=pair_bytes）
+   → `ValueError: Cannot coalesce a non-contiguous Ascend KV cache layout: stride_bytes=131072, physical_block_bytes=65536`。
+
+### 3.8.2 C 方案（L1-only offload）
+
+- **只 offload QSA-main 的 L1 800 块（block id < 800，HBM bf16）**；L2 的 6702 块留在 DVA 自己的 host DRAM 层（已 host，不重复卸载）；
+  `kv_cache_config.num_blocks` 仍 7502（并发容量 5.38× 不变）；offload 是 **prefix cache 内容容量**扩展。
+- 新增 4 个补丁（`patches/`，在 `configs/capacity/start.sh` 中按序 `--apply`）：
+  1. `apply_kvoff_c_plugin.py` → `/opt/qsa_dva/qsa_dva_plugin.py`：导出 `qsa_dva_l1_blocks/qsa_dva_l1_free_reservable/qsa_dva_reserve_l1/qsa_dva_release_l1/mark_offload_load_request/unmark_offload_load_request` + coordinator 发布 QSA pool/L1 块数；
+  2. `apply_kvoff_c_connector.py` → `vllm_ascend/.../kv_offload/native/offloading_connector.py`：per-layer `num_blocks_eff`（QSA main `.attn`→800；compressed→7502；GDN 864；PLE 512；QSA_RAW 排除）+ unpadded coalesce；
+  3. `apply_kvoff_c_config.py` → vLLM `offloading/config.py`（worker_kv + `l1_block_limit`）& `kv_offload/config.py`（`OffloadingGroupConfig.l1_block_limit`）；
+  4. `apply_kvoff_c_scheduler.py` → vLLM `offloading/scheduler.py`：复合键 `(group_idx, block_id)`（DVA 各池 block id 编号从 0 起、跨池重号）、store 过滤（QSA-main block ≥800 不 store）、load gating（`qsa_dva_l1_free_reservable()` cap hit chunks，dst block <800 校验）。
+- 启动参数：`--kv-offloading-size 128`（GiB 总 / TP8 = 16 GiB/rank）。
+
+### 3.8.3 终态实测（110；C 态）
+
+| 项 | 值 |
+|---|---|
+| start | `c8462a7a`（3f3a08ee + `--kv-offloading-size 128`；DVA_OFFLOAD=1/DVA_GB=17/HBM_BLOCKS=800/KV_MODE=6） |
+| 补丁 shas | plugin `d07d4aa4` / connector `5983ac02` / offloading cfg `58fe409a` / kv_offload cfg `8924018e` / scheduler `ba682a10` |
+| DVA | 7502 = L1 HBM[800] 6.45GiB + L2 Host DVA[6702] 16.87GiB；**KV 5,639,008 / 5.38×@1M 不变** |
+| offload | `AscendOffloadingConnector×8`、`CPUOffloadingSpec×8`、`Allocating 54 CPU tensors×8`；`config_info` **1240 chunks / 949,076 tokens / 137.34GB**（名义 16GiB/rank；实际有效 13.3GiB/rank，F3 sizing 双计 20% 待修） |
+| 功能 | 2071-tok prompt×3：store 184.287MB → **CPU_to_GPU load 184.287MB/req**、`external_prefix_cache_hits=1536/req`（2 reload=3072）、三次输出 hash 全同、答案 7391 正确 |
+| 容量 | 5,639,008 + 949,076 = **6,588,084 tokens（≈6.29×@1M，+16.9%）**；F3 修后预期 1491/1.141M → ≈6.78M（6.47×@1M） |
+| 质量 | GSM50 **49/50**、GSM100 **96/100**（flaky）、needle 131K PASS（TTFT 10.29s）、verify ALL_OK/ERROR 0 |
+| 性能 | acc8 step med 20.60 vs 17.055（**+3.5ms**，但 AL 3.833≈基 → decode 未退化；CPU load prefill 语义）；bench r2–r8 中位 essay 116.5(−3.7%)/code 210.1(−6.2%)/chat 171.5(+1.6%)；conc c1 147.7/162.9（低）/c8 695.6/723.9/c16 1162.1/1193.7/c32 1763.0/1605.4 |
+
+### 3.8.4 已知 caveats / 下窗
+
+- **F3 sizing 双计**：worker_kv 13.844MB/worker（真值 11.518MB，GDN/PLE 被计两次）→ 1240 chunks；修后 1491/1.141M；有效 pinned 13.3 → 16GiB/rank；
+- **prefix-retention**：offload store 释放 GPU prefix 块 → 重复 prompt 走 CPU load（0.34s/2 chunks）→ acc wall +3.5ms；需「可命中不释放 / 仅超容量时 store」策略；
+- **bench essay/code −3.7/−6.2%**、GSM100 96/100 flaky → 需 clean 复测 + `STORE=0`/`LOAD=0` 对照；
+- 回滚：`ab_rollback_kvoff_c_110.sh`（3bcaecdb）→ 3f3a08ee/54848090 + plugin 92fe0e8e → gate ALL_OK；
+- 备选：A（`QWEN4_QSA_DVA_MAX_BLOCKS=7154` → L2 精确 15.997GiB/rank，非 native 接口）；B（DVA-off + native offload；acc +2.87ms、容量 −54% → 判负）。
+
+---
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

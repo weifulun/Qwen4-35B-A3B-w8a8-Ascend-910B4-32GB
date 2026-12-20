@@ -613,6 +613,8 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 | lean v2（`6caac988`） | bench 224.7/code-only 223.7（3 次中位）；c4 534/573 | 无益/headroom |
 | 109 rows-gate（`74b1c2f3`/qsa `20a1ecab`；`MAX_ROWS=128`） | code-only 229.7<234.2；bench 227.2<228.7；c8≈S9（946.4） | revert→S9；headroom |
 | batch 32768 扫参 | bench 222.9/code-only 217.6（−3–4%）；c4 550/554；c8 948/922 | 否→回 16384 |
+| batch 65536 扫参 | bench 223.2/code-only 215.9（−3–4%）；c4 550–571；c8 950–929 | 否→回 16384 |
+| async off 扫参（`9c62c982`） | bench 221.7/code-only 223.3；c4 532–583；c8 896–960；acc 17.5–17.8 | 否→回 async on |
 | HC int8 v4/v5 | v4：bench 213.1、c4 −5%、c8 −10–11%（rows>32 fallback 慢）；v5：rows6 +0.78µs 慢/rows24 −2.63µs/rows32+6.4µs | headroom（250 不计 HC） |
 | LIv2（`fecf86b6`/hint `3743616d`；3 gate bug） | hint arm 单流 0%（217.1 vs 216.0）、c8 +2.5% 噪声；needle 11.7K FAIL 系 chunk 级 hint | headroom |
 | D1 dense vs CANN GBSA | CANN c4 −4~−6%、c8 −2~−5%；调参 ±2–5% 中性 | dense 胜（保 `DENSE_ATTN=1`） |
@@ -620,7 +622,9 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 ### 3.12.3 C1 250 / C8 Base / 未跑项
 - **C1 250（绝对目标、109 主攻）**：主判 code-only×8 中位（warm）；109 post-S9 **234.2 → +6.8%**（bench 228.7 +9.3%）；110 终态 F3-v3 **224.3 → +11.5%**（bench 228.3 +9.5%）；C256 base 单跑 213.5/214.7（欠暖 209.3 作废）；**F3-v3 bench 228.3 ≈ ArmA 227.5 → 「C 固定开销 −8.8%」归因降级噪声/待 ABBA**；无 HC 下限 109 238–242/110 229–236。
 - **C8 Base 下调（GO）**：109 **c8 ≥963 已达成（969.1）**；**110 改可达口径相对 C256 ~962 提升 +2.5–5%（≈985–1010），不对 1058 硬性**；chat 不设硬性（AL≈2.9 vs code 3.8–3.9）；如实记「trace 无短项」。
-- **未跑（下一轮）**：**C-vs-ArmA ABBA**（C256 `89bbc3c3` vs ArmA+C256 删 flag；同窗各 2 轮 code-only×8+bench r1–r8+acc step；≥5% 同向=真；<±3%/翻转=噪声）；**扫参剩余**（batch 65536、max_num_seqs 16、cudagraph bs4/8、async）；**routeA host 微项**（gdnqsa −6–13ms TTFT）；prefix-retention；上游 #26047/#25235/#25143/#24626/#26924；#27093 gated（P2）；长线 MoE/HC-GEMM/GDN 重写/v0.35。
+- **C-vs-ArmA ABBA（已跑；110 同窗）→ 无显著回退**：A（F3-v3 offload ON `2bb4901f`）code-only 219.3/233.0（均值 226.2）/bench 225.4/acc 17.35–17.45；B（ArmA 删 flag `1c54d2a5`）212.1 冷/224.7（均值 218.4）/bench 224.9/acc 17.0–16.95 → bench −0.2%、acc +0.42ms（2.5%）、code-only +3.6%〔B1 冷拉低〕→ <±3–4% → **判无显著回退；−8.8% 疑点收掉**。
+- **扫参（已跑，全否）**：batch 32768/65536、async off → 保持 16384+async on；**未跑**：`max_num_seqs=16`（conc≤8 预期 no-op）、`cudagraph sizes bs4/8`（需源确认默认 capture 尺寸）、**routeA host**（等 apply sha）；prefix-retention；上游 #26047/#25235/#25143/#24626/#26924；#27093 gated（P2）；长线 MoE/HC-GEMM/GDN 重写/v0.35。
+- **最终 gate（01:13）**：110 `2bb4901f`（async 在/env `d2c5f174` 16384/F3V3=1/config `c3386020`/plugin `d07d4aa4`）health 200@01:12:47 → verify ALL_OK → **gate 110 ALL_OK**；109 `66c1c279` → **gate 109 ALL_OK**。
 - **gamma 记录**：基础同 Round-7（末位状态两机 gate 双 ALL_OK；详见 `prof/ROUND8_CANDIDATES.md`、`prof/ROUND8_REPORT_AH_DRAFT.md`、`infra/r7_baseline/ROUND8_INFRA2_FINAL.md`）。
 
 ## 4. 评测脚本（`scripts/`）
@@ -681,14 +685,13 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - DFlash2 Phase-1（K7）：AL 3.98 <4.0、step 33.3ms（AL 相近但慢 ~11ms）；KV 仅 36k@32768。
 - `weight_nz_mode=2`、`HCCL_ALGO=NHR_V1`、`OMP_PROC_BIND=true`、MTP K7、greedy-verify、`skip-prep-pos`、PLE fast build 等（详见上游/本挣扎记录）。
 - 外部 KV 池（AscendStoreConnector）叠加 DVA17：启动断言失败（见 §3.5）。
-- **Round-7/8 否证/headroom**（详见 §3.10/§3.12）：HC_GEMV int8（v1–v5：NoneType/Dynamo/M-tile=32/fallback 慢/rows6 慢 → headroom）、W8A8-GDN overlay（+1.06–1.66ms 慢）、GMM T1、K6/K7、#24952 P3、D1 dense 胜（CANN c4 −4~−6%/c8 −2~−5%）、LIv2（单流 0%/c8 噪声，headroom）、connector/offload 归因（噪声/待 ABBA，pin 排除）、A1+A2、A4（噪声）、#26204 pair、#22538（110 无改善）、lean v2、rows-gate、batch 32768。
+- **Round-7/8 否证/headroom**（详见 §3.10/§3.12）：HC_GEMV int8（v1–v5：NoneType/Dynamo/M-tile=32/fallback 慢/rows6 慢 → headroom）、W8A8-GDN overlay（+1.06–1.66ms 慢）、GMM T1、K6/K7、#24952 P3、D1 dense 胜（CANN c4 −4~−6%/c8 −2~−5%）、LIv2（单流 0%/c8 噪声，headroom）、connector/offload 归因（**ABBA 判无显著回退；−8.8% 疑点收掉**；pin 排除）、A1+A2、A4（噪声）、#26204 pair、#22538（110 无改善）、lean v2、rows-gate、batch 32768/65536、async off。
 
 ---
 
 ## 7. 后续优化机会点（Round-8 终态后）
 - 清单见 [`NEXT-OPPORTUNITIES.md`](NEXT-OPPORTUNITIES.md)（Round-8 更新版）。
-- **C-vs-ArmA ABBA**（同窗：C256 `89bbc3c3` vs ArmA+C256 删 offload flag；code-only×8 各 2 轮 + bench r1–r8 + acc step；F3-v3 bench 228.3≈ArmA 227.5 → C1 回退疑噪声）；
-- **扫参剩余**：`max_num_batched_tokens=65536`、`max_num_seqs=16`、`cudagraph_capture_sizes` bs=4/8、`--async-scheduling`（batch 32768 已否）；
+- **C-vs-ArmA ABBA 已跑 → 无显著回退**（−8.8% 疑点收掉；详见 §3.12.3）；**扫参已跑全否**（batch 32k/65k、async off → 保持 16384+async on）；**未跑**：`max_num_seqs=16`、`cudagraph sizes bs4/8`、**routeA host**（等 apply sha）；
 - **routeA host 微项**（−6–13ms TTFT）；**prefix-retention**（长 ctx/C8）；上游小项 #26047/#25235/#25143/#24626/#26924；#27093 gated（P2）；
 - **长线**：MoE 行税（c8 6.72ms/step）、**HC GEMV bs≥4 走 MatMulV2**（trace 实证；M-tile≥32 GEMV 长线）、GDN recurrent 行税、GDN/QSA 重写、v0.35 升级；
 - 其它：KV fp8（GBSA dtype 阻塞，需 CANN）、DFlash2、static kernel、GPQA timeout/budget 口径等。

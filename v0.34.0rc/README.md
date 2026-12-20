@@ -6,10 +6,10 @@
 
 | 指标 | **容量态（DVA17/mode6 + native KV offload 256）** |
 |---|---:|
-| **KV 容量（tokens / @1M 并发）** | **5,639,008 / 5.378×**（+ CPU offload tier 1,898,917 tokens → 前缀内容容量 **7,537,925 / ≈7.19×**） |
+| **KV 容量（tokens / @1M 并发）** | **5,639,008 / 5.378×**（+ CPU offload tier **3,153 / 2,413,255**〔Round-8 F3-v3；pinned 31.994 GiB/rank〕→ 前缀内容容量 **8,052,263 / ≈7.68×**，+42.8%） |
 | KV blocks | 7,502（L1 800 + L2 6,702） |
 | HBM KV 占用/卡 | 11.67 GiB（L1 6.45 + r4/r5 + GDN） |
-| 单流 bench（512 tok，temp0，thinking off） | essay **119–121** / code **234.9**（109 错峰）/ **227.9**（110） / chat **168–171** tok/s |
+| 单流 bench（512 tok，temp0，thinking off） | essay **107–126** / code **234.2**（109 S9 后 code-only×8；bench 228.7）/ **224.3**（110 F3-v3；bench 228.3） / chat **163–176** tok/s |
 | 并发 aggregate（c1 / c8 / c16 / c32） | **171 / 743 / 1,169 / 1,830** tok/s（109 终态验收） |
 | 投机接受长度 AL / step | **3.86–3.90 / 16.78–17.16 ms**（MTP5）；TTFT44 warm **132 ms（109）/ 142 ms（110）** |
 | GSM8K（50 题） / GSM8K-100 | **50/50**；GSM8K-100 97–100/100 |
@@ -24,6 +24,7 @@
 > **第四轮（§3.8）**：保留 DVA17 + vLLM 原生 KV offload（L1-only）→ reload 一致、`external_prefix_cache_hits` 1536/req；
 > **第五轮（§3.9）**：`--kv-offloading-size 256`（32 GiB/rank）+ connector fastpath（A1/A2/A3）→ clean warm acc 17.25/17.45 ≈ base、decode-step 16.93；前缀内容容量 **7,537,925 tokens（≈7.19×@1M，+33.7%）**。
 > **第六轮（§3.10）**：109 S9（`Q4_QSA_COMPRESS_FAST=0`）修 c8 prefill（0.565→0.19 s/req）→ **c8 969.1（+10–11%，C8 Base 963 达标）**；code-only×8 234.2；HC int8/W8A8-GDN/D1 CANN/LIv2 等否证或 headroom。
+> **第七轮（§3.11/§3.12，Round-8）**：110 **F3-v3**（GDN 别名去重；`F3V3=1`/config `c3386020`；start `2bb4901f`）→ cpu tier **3,153 / 2,413,255 / 274,824,560,640**（pinned 31.994 GiB/rank）→ **总 8,052,263 tokens（7.68×@1M，+42.8%）**；KV 5,639,008/7502 不变；109 S9 终态 `66c1c279`；Round-8 否证/headroom（A1+A2/A4/#26204 pair/#22538/lean v2/rows-gate/batch32k/HC v4-v5/LIv2/D1 CANN）见 §3.12。
 
 ---
 
@@ -582,6 +583,46 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 
 ---
 
+## 3.11 第七轮（Round-8）—— F3-v3：GDN 别名去重 → CPU tier 3,153 / 总 8,052,263（+42.8%）（2026-12-21 00:27 收口）
+
+- **背景**：Round-6/7 的 CPU offload tier（`--kv-offloading-size 256`，L1-only）按「GDN 30 层名」计 2481 chunks / 1,898,917 tokens / 25.17 GiB/rank pinned；实际 30 个 GDN 层名只对应 10 个 canonical unique pages（3 组同签名）→ worker_kv 双计。
+- **修复（F3-v3）**：worker_kv 按 canonical unique pages **10,895,360** 口径（debug 核：f3v3=1）→ **config_info 3153 chunks / 2,413,255 tokens / 274,824,560,640 B**；**pinned 31.994 GiB/rank**（名义 32 GiB/rank）；**总前缀内容容量 8,052,263 tokens（7.68×@1M，+42.8%；Round-6 为 7,537,925/+33.7%）**；**KV 5,639,008/7502 不变**（DVA 7502/L1 800/L2 6702 不变）。
+- **判据（全过 → KEEP）**：config_info 3153/2,413,255/274,824,560,640 ✓；debug 10,895,360 ✓；reload ✓（CPU_to_GPU 184,287,232×2、hash `e25f…`×3、ans 7391）；**bench code 228.3 / code-only 224.3**（单流不劣化）；GSM50 **50/50**、GSM100 **97/100**、needle PASS；**acc 17.3/17.4**；verify ALL_OK；**MemAvailable 1249 GiB**。
+- **110 终态**：start **`2bb4901f`**（`F3V3=1`；config **`c3386020`**；plugin `d07d4aa4`；model.env `d2c5f174` 16384）→ health 200@00:24:22 / verify ALL_OK / **gate 110 ALL_OK**。
+- **109 终态**：start **`66c1c279`**（`Q4_QSA_COMPRESS_FAST=0` override；qsa `4ed66201`）→ **gate 109 ALL_OK**。
+- **Round-8 净结果**：**KEEP = 109 S9（c8 +7–11%、prefill 0.565→0.26、c1≈）+ 110 F3-v3（容量 +42.8%、KV 不变、bench 228.3/code-only 224.3、reload ✓、GSM50 50/50、GSM100 97/100、needle PASS、acc 17.3/17.4）**。
+- **末臂 batch=32768 扫参判负已回**（bench 222.9 / code-only 217.6 −3–4%；conc c4 550/554、c8 948/922；acc 17.6）→ 还原 16384 → restart → gate ALL_OK。
+
+## 3.12 第七轮（Round-8）—— trace 结论 / 否证·headroom / 250·C8·未跑项
+
+### 3.12.1 109 trace（`prof/ROUND8_TRACE.md`；S9 后 compress=0；5 sessions code c1/c4/c8 + chat c4/c8）
+- **β 归因（bs1→bs4→bs8 非 generic +9.41ms/step）**：**MatMulV2 +39.5%（含 HC GEMV 路径切换）> MoE +32.5% > HC +17.0% > QSA +8.3% > GDN +6.4% > DVA_gather +6.2% > DVA_dense +5.5% > draft_lmhead/sampling；HC_GEMV 路径切换抵消 −20.9%**。
+- **HC GEMV bs≥4 改走 MatMulV2**（直接证据）：c1（M=6）`hc_catlass_down/up` 1.03+0.98ms/step（95 次）；c4（M=24）`"24,8192;272,8192"` 1.41 + `"24,256;8192,256"` 1.01；c8（M=48）1.61+1.08 → MatMulV2 域 +3.72ms 大头；**HC int8 只 rows≤32 命中（c1/c4）；c8 fallback** → v4 c8 −10%；v5 净不确定 → headroom。
+- **verify rows=6B 实证**（6/1、24/4、48/8；192/384 副）；**cudagraph FULL replay** ~2/步（draft）+1/步（ascend），无 fallback 证据。
+- **行税**：MoE 3.66→5.62→6.72；HC combine/gate/silu 1.64→2.67→3.24；GDN Recurrent 0.42→0.77→0.93；DVA_gather 0.45→0.64→1.03；DVA_dense 0.34→0.61→0.86ms/step（micro 1.25@vis556/4.1@vis2048 长 ctx；D1 CANN 否）；LIv2 0.49（headroom）。
+- **prefill host**（c4 3 窗/c8 2 窗，分块+decode 交织）：`aten::item` 5.96/106/32ms、`_q4_dva_union_l1_flags` 6.5/107/33、`_run_dva_union_batch` 19/146/58 → **A4/routeA 有 trace 支撑**（A4 E2E 判噪声；routeA 未 A/B）。
+- **结论**：trace **无「−0.3–0.7ms 单一未做 decode 大项」**；host decode 小项（copy_ 1.45–1.63ms/48–59 次等，profiled）不单立；长线=MoE/HC-GEMM(M-tile≥32)/GDN 重写/P2 #27093。
+
+### 3.12.2 否证 / headroom（Round-8；同机单变量 A/B；负者已回滚）
+| 项 | 结果 | 结论 |
+|---|---|---|
+| A1+A2 DVA gather（`c15c5864`） | conc c8 877/923 vs C 964/960；c4≈；bench 214.7；code-only 213.5 | 否→revert |
+| A4 union host fast（`c8f30d1a`） | bench 221.0/code-only 221.9 vs base 214.7/213.5（+2.9%/+3.9%，±4% 噪声）；无同口径 TTFT 基线 | 噪声→revert |
+| #26204 pair（`8362ac13`） | 长 TTFT −0.7/−0.3% 仅；吞吐 −0.7–4.6% | 否/headroom |
+| #22538（`5a350d00`；108 bitwise 全过） | 长 TTFT rep1 3.574/5.007 vs 3.502/4.980 无改善；bench 215.1/code-only 221.3；GSM50 48/50 | 否/headroom |
+| lean v2（`6caac988`） | bench 224.7/code-only 223.7（3 次中位）；c4 534/573 | 无益/headroom |
+| 109 rows-gate（`74b1c2f3`/qsa `20a1ecab`；`MAX_ROWS=128`） | code-only 229.7<234.2；bench 227.2<228.7；c8≈S9（946.4） | revert→S9；headroom |
+| batch 32768 扫参 | bench 222.9/code-only 217.6（−3–4%）；c4 550/554；c8 948/922 | 否→回 16384 |
+| HC int8 v4/v5 | v4：bench 213.1、c4 −5%、c8 −10–11%（rows>32 fallback 慢）；v5：rows6 +0.78µs 慢/rows24 −2.63µs/rows32+6.4µs | headroom（250 不计 HC） |
+| LIv2（`fecf86b6`/hint `3743616d`；3 gate bug） | hint arm 单流 0%（217.1 vs 216.0）、c8 +2.5% 噪声；needle 11.7K FAIL 系 chunk 级 hint | headroom |
+| D1 dense vs CANN GBSA | CANN c4 −4~−6%、c8 −2~−5%；调参 ±2–5% 中性 | dense 胜（保 `DENSE_ATTN=1`） |
+
+### 3.12.3 C1 250 / C8 Base / 未跑项
+- **C1 250（绝对目标、109 主攻）**：主判 code-only×8 中位（warm）；109 post-S9 **234.2 → +6.8%**（bench 228.7 +9.3%）；110 终态 F3-v3 **224.3 → +11.5%**（bench 228.3 +9.5%）；C256 base 单跑 213.5/214.7（欠暖 209.3 作废）；**F3-v3 bench 228.3 ≈ ArmA 227.5 → 「C 固定开销 −8.8%」归因降级噪声/待 ABBA**；无 HC 下限 109 238–242/110 229–236。
+- **C8 Base 下调（GO）**：109 **c8 ≥963 已达成（969.1）**；**110 改可达口径相对 C256 ~962 提升 +2.5–5%（≈985–1010），不对 1058 硬性**；chat 不设硬性（AL≈2.9 vs code 3.8–3.9）；如实记「trace 无短项」。
+- **未跑（下一轮）**：**C-vs-ArmA ABBA**（C256 `89bbc3c3` vs ArmA+C256 删 flag；同窗各 2 轮 code-only×8+bench r1–r8+acc step；≥5% 同向=真；<±3%/翻转=噪声）；**扫参剩余**（batch 65536、max_num_seqs 16、cudagraph bs4/8、async）；**routeA host 微项**（gdnqsa −6–13ms TTFT）；prefix-retention；上游 #26047/#25235/#25143/#24626/#26924；#27093 gated（P2）；长线 MoE/HC-GEMM/GDN 重写/v0.35。
+- **gamma 记录**：基础同 Round-7（末位状态两机 gate 双 ALL_OK；详见 `prof/ROUND8_CANDIDATES.md`、`prof/ROUND8_REPORT_AH_DRAFT.md`、`infra/r7_baseline/ROUND8_INFRA2_FINAL.md`）。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|
@@ -640,16 +681,17 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - DFlash2 Phase-1（K7）：AL 3.98 <4.0、step 33.3ms（AL 相近但慢 ~11ms）；KV 仅 36k@32768。
 - `weight_nz_mode=2`、`HCCL_ALGO=NHR_V1`、`OMP_PROC_BIND=true`、MTP K7、greedy-verify、`skip-prep-pos`、PLE fast build 等（详见上游/本挣扎记录）。
 - 外部 KV 池（AscendStoreConnector）叠加 DVA17：启动断言失败（见 §3.5）。
+- **Round-7/8 否证/headroom**（详见 §3.10/§3.12）：HC_GEMV int8（v1–v5：NoneType/Dynamo/M-tile=32/fallback 慢/rows6 慢 → headroom）、W8A8-GDN overlay（+1.06–1.66ms 慢）、GMM T1、K6/K7、#24952 P3、D1 dense 胜（CANN c4 −4~−6%/c8 −2~−5%）、LIv2（单流 0%/c8 噪声，headroom）、connector/offload 归因（噪声/待 ABBA，pin 排除）、A1+A2、A4（噪声）、#26204 pair、#22538（110 无改善）、lean v2、rows-gate、batch 32768。
 
 ---
 
-## 7. 后续优化机会点（下一轮）
-- 第一版清单见 [`NEXT-OPPORTUNITIES.md`](NEXT-OPPORTUNITIES.md)（HC AscendC 单 kernel、piecewise splitting ops、DVA 调参、KV fp8、DFlash2、static kernel、GPQA 口径等）。
-- 第二轮（opt2）收口时点的剩余候选（**230 tok/s 目标**，终态 109 17.51ms / AL≈3.90 → 需 step 15.8–17.0ms，差 −0.6~−1.7ms）：
-  - 行数融合包（generic 578 行/step→C17 族/小 op；MoE glue 135 行；HC 部分融合 90–190 行）——注意行税兑现率仅 0.2–0.5×，须**成包**测；
-  - cannop-qsa LIv2（长上下文语义待对齐）/ dense sc≥512；DVA v4 castonly（0.04–0.07，staged）+ guard 资产；
-  - C2a + arm2 并入包（0.10–0.15）；eager 尾 0.1–0.2；G6/G3 headroom；remap-once；skinny GEMM；
-  - AL 类（K6 的 step 惩罚被吃光；需先压 step 或换大算子/结构改动）。
+## 7. 后续优化机会点（Round-8 终态后）
+- 清单见 [`NEXT-OPPORTUNITIES.md`](NEXT-OPPORTUNITIES.md)（Round-8 更新版）。
+- **C-vs-ArmA ABBA**（同窗：C256 `89bbc3c3` vs ArmA+C256 删 offload flag；code-only×8 各 2 轮 + bench r1–r8 + acc step；F3-v3 bench 228.3≈ArmA 227.5 → C1 回退疑噪声）；
+- **扫参剩余**：`max_num_batched_tokens=65536`、`max_num_seqs=16`、`cudagraph_capture_sizes` bs=4/8、`--async-scheduling`（batch 32768 已否）；
+- **routeA host 微项**（−6–13ms TTFT）；**prefix-retention**（长 ctx/C8）；上游小项 #26047/#25235/#25143/#24626/#26924；#27093 gated（P2）；
+- **长线**：MoE 行税（c8 6.72ms/step）、**HC GEMV bs≥4 走 MatMulV2**（trace 实证；M-tile≥32 GEMV 长线）、GDN recurrent 行税、GDN/QSA 重写、v0.35 升级；
+- 其它：KV fp8（GBSA dtype 阻塞，需 CANN）、DFlash2、static kernel、GPQA timeout/budget 口径等。
 
 ---
 

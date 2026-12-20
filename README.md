@@ -4,7 +4,8 @@
 
 - **QSA DVA 分层 KV**（L1 HBM BF16 热层 + L2 Host DRAM WHT-4bit 压缩层）：KV 容量 **5.38×1M**、32×131K 并发；
 - **vLLM 原生 KV offload**（`--kv-offloading-size 256` = 32 GiB/rank，L1-only：只卸载 QSA-main 的 L1 800 块）：前缀内容容量 **7,537,925 tokens（≈7.19×1M，+33.7%）**；
-- **connector fastpath** + 前三轮算子级优化：单流 code **234.9 tok/s**、step **16.78–17.16 ms**、AL **3.86–3.90**。
+- **Round-8 F3-v3（GDN 别名去重）** → CPU tier **3,153 chunks / 2,413,255 tokens（pinned 31.994 GiB/rank）**、**总 8,052,263 tokens（7.68×1M，+42.8%）**；
+- **connector fastpath** + 算子级优化 + **109 S9**：单流 code **234.2 tok/s（109 code-only×8 中位；bench 228.7）** / **224.3（110 F3-v3；bench 228.3）**、step **~16.8–17.7 ms**、AL **3.86–3.90**。
 
 > 完整复现步骤见 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**；配置/补丁/脚本在 [`v0.34.0rc/`](v0.34.0rc/)
 > 外部仓库引用与许可声明见 [`v0.34.0rc/THIRD_PARTY_NOTICES.md`](v0.34.0rc/THIRD_PARTY_NOTICES.md)；
@@ -22,9 +23,9 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 
 | 负载 | **容量态**（DVA17/mode6 + offload 256） |
 |---|---:|
-| essay（散文） | **119–121** |
-| code（代码） | **234.9**（109 错峰）/ **227.9**（110） |
-| chat（对话） | **168–171** |
+| essay（散文） | **107–126**（Round-8 波动） |
+| code（代码） | **234.2**（109 S9 后 code-only×8；bench 228.7）/ **224.3**（110 F3-v3；bench 228.3） |
+| chat（对话） | **163–176** |
 
 - 投机接受长度 AL **3.86–3.90**、step **16.78–17.16 ms**（MTP5）；TTFT44 warm **132 ms（109）/ 142 ms（110）**。
 - **容量态第二轮（opt2）**：step 21.23/21.07 → 17.51 / 17.73–17.76 ms；**第三轮（Round-4）**：eager 尾 3 项（G5b+tpl_fast+no-fill）+ RG/shared catlass 小 GEMM + TTFT T3 → **109 step 16.781/16.787、code 单流 bench 234.9 tok/s**；110 step 17.15/17.16、code 227.9。补丁/栈见 `v0.34.0rc/README.md §3.6/§3.7`。
@@ -52,7 +53,8 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 | HBM KV 占用/卡 | 11.67 GiB（npu-smi 余 ~5.6 GB） |
 | 宿主 hugepages | 138 GiB（70,656×2MB，`DVA_GB=17`/卡） |
 | **+ CPU offload tier（Round-6）** | **1,898,917 tokens / 2481 chunks / 274,785,239,040 B（名义 32 GiB/rank；实际 pinned 25.17 GiB/rank）**；L1-only（QSA-main b<800） |
-| **前缀内容容量合计** | **7,537,925 tokens（≈7.19×@1M，+33.7%）** |
+| **+ CPU offload tier（Round-8 F3-v3；KEEP）** | **3,153 chunks / 2,413,255 tokens / 274,824,560,640 B；pinned 31.994 GiB/rank；L1-only；KV 5,639,008/7502 不变** |
+| **前缀内容容量合计** | **8,052,263 tokens（≈7.68×@1M，+42.8%）**（Round-6 7,537,925/+33.7%） |
 
 ### 长上下文 / 极限压测（容量态）
 
@@ -123,13 +125,15 @@ MTP K7、DFlash2 Phase-1（AL 3.98、step 33.3ms）、C21/C22、**外部 DRAM KV
 **第三轮（Round-4）否证/回滚**（详见 `v0.34.0rc/README.md §3.7.4`）：DVA shrink_cast（−0.06）、GDN 融合包（C2a+prep+arm2，−0.005）、target lm_head int8、MTP two-stage bit-exact（neutral）、WO8-off（AL 无提升）、LIv2 自研（long-path 无解+行税）、GMM T1（scalar 削减）、HC_GEMV 冷态 NZ（−0.058）、mamba-align、DVA hoist 首版 no-op、TTFT T1/T2、上游 #25183 / #26755 等。
 **第四/五轮（Round-5/6）否证/回滚**（详见 `v0.34.0rc/README.md §3.8.4/§3.9`）：DVA-off + native offload（B：acc +2.87ms、容量 −54% → 判负）、外部 KV 池 × DVA17（不兼容）、DVA L2 复用为 offload 池（重写 DVA，不做）、`QWEN4_QSA_DVA_GB=16` 只到 15.88GiB（用 `QWEN4_QSA_DVA_MAX_BLOCKS=7154` 才是精确 16.00GiB）；F3「2983」为 2-chunk 总÷2 的误算（2481/1,898,917 正确；Mamba 仅末 chunk）。
 - **第六轮（Round-7）否证/回滚**（详见 `v0.34.0rc/README.md §3.10`）：**HC_GEMV int8**（108 micro −0.55ms 潜力，E2E v1–v4 四连坑后 v4 仍负：bench 213.1、c4 −5%、c8 −10% → 回退 headroom）、**W8A8-GDN overlay**（实测 +1.06–1.66ms 变慢，非 −1.6ms）、**GMM T1**、**K6/K7**、**#24952**（P3）、**D1 dense vs CANN GBSA**（dense 胜，CANN c4 −4~−6%/c8 −2~−5%）、**LIv2 短折叠**（单流 0%/c8 +2.5% 噪声，hint 需总长 gate）、**connector/offload 固定开销**（C1-only +1.5–3%；pin 排除；Python 0.15–0.16ms/step；余在 NPU/同步 → headroom）。
+- **第七轮（Round-8）否证/headroom**（详见 `v0.34.0rc/README.md §3.12`）：**A1+A2 DVA gather**（conc c8 877/923 vs 964/960，否）、**A4 union host fast**（+2.9%/+3.9% 噪声内、无同口径 TTFT 基线，revert）、**#26204 pair**（长 TTFT −0.7/−0.3% 仅、吞吐 −0.7–4.6%，否）、**#22538 HC combine_norm 行复用**（108 bitwise 全过；110 无改善、GSM50 48/50，否）、**lean v2**（224.7/223.7 无益）、**109 rows-gate fast compress**（229.7<234.2、227.2<228.7，revert）、**batch 32768**（code-only 217.6，−3–4%，回 16384）、**HC int8 v5**（rows6 +0.78µs 慢/rows24 −2.63/rows32+6.4 → headroom）、**LIv2**（headroom）、**D1 CANN**（dense 胜）。
 
-## 后续优化机会点
-- **F3-v3（GDN 别名去重）**：→ 3153 chunks / 2,413,255 tokens / 有效 pinned 31.99 GiB/rank / 总 8,052,263（+42.8%）；
-- **connector 残余 1.5–2ms**、**reload 后 2–3min 恢复期**、**prefix-retention**（长 prompt 重复请求 GPU 命中、免 CPU load 0.3s/2 chunks）；
-- 上游 vllm-ascend main P0/P1 剩余：`#26204`（union prefill metadata 跨层复用）、`#26964`（draft get_top_tokens）、`#26377`、`#26924`、`#24626`（CANN `union_sparse_gen`）、`#22538`（HC prefill rows≥512）、`#25143`（shared gate add）、`#25858`（零排序 top-k/top-p，条件候选，需先解 A2+CANN9.3 UB overflow）；
-- Round-7 剩余机会：**trace decode 微项**（bs1/4/8 分桶）、**A1+A2 DVA gather**（c4/c8 +0.8–1.1%）、**A4 union host**（TTFT −10–20ms 长/C4-C8）、**rows-gated fast compress**（`Q4_QSA_COMPRESS_FAST_MAX_ROWS=128`；保 c1 收益+修 c8）、**HC int8 重做**（rows>32 fallback 应走原 `_hc_catlass`）、**110 c8**（trace rows 大项；#27093 gated）、**109 调度扫参**（cudagraph sizes、max_num_batched_tokens）、**prefix-retention/F3-v3**；战略选项：升级 `v0.35.0rc` / upstream-port 分支；
-- 其它：KV fp8（被 GBSA dtype 检查阻塞，需 CANN）、DFlash2（需平台级 draft metadata in-graph）、static kernel（需 CANN 修复）、GPQA 评测 timeout/budget 口径等。
+## 后续优化机会点（Round-8 终态后）
+- **C-vs-ArmA ABBA**（同窗：C256 `89bbc3c3` vs ArmA+C256 删 offload flag；code-only×8 各 2 轮 + bench r1–r8 + acc step；F3-v3 bench 228.3≈ArmA 227.5 → C1 回退疑噪声）；
+- **扫参剩余**：`max_num_batched_tokens=65536`、`max_num_seqs=16`、`cudagraph_capture_sizes` 覆盖 bs=4/8、`--async-scheduling`（batch 32768 已否）；
+- **routeA host 微项**（gdnqsa 审计 real −6–13ms TTFT）；**prefix-retention**（长 ctx/C8）；**上游小项** #26047/#25235/#25143/#24626/#26924；**#22538**（101：108 bitwise 但 110 无改善→headroom）；**#27093 gated**（P2）；
+- **长线**：MoE 行税（c8 6.72ms/step）、**HC GEMV bs≥4 走 MatMulV2**（trace 实证：c8 down 1.61+up 1.08ms/step；M-tile≥32 GEMV 长线）、GDN recurrent 行税、GDN/QSA 重写、v0.35 升级；
+- 其它：KV fp8（被 GBSA dtype 阻塞，需 CANN）、DFlash2、static kernel、GPQA timeout/budget 口径等。
+- trace/数据：`prof/ROUND8_TRACE.md`（β=行税+HC GEMV→MatMulV2；无 −0.3–0.7ms 单一 decode 短项）。
 
 ## 引用与声明（摘要）
 - **ShabbyWhineYear/qwen4-ascend-dva-kv**（Apache-2.0，pin `1df3094b6993`）—— 容量态的 DVA 分层 KV（plugin/AscendC kernels/15 源补丁/shim）；**本仓库只引用并给出安装配置，不重分发其源码**。

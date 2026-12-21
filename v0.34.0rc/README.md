@@ -6,10 +6,10 @@
 
 | 指标 | **容量态（DVA17/mode6 + native KV offload 256）** |
 |---|---:|
-| **KV 容量（tokens / @1M 并发）** | **5,639,008 / 5.378×**（+ CPU offload tier **3,153 / 2,413,255**〔Round-8 F3-v3；pinned 31.994 GiB/rank〕→ 前缀内容容量 **8,052,263 / ≈7.68×**，+42.8%） |
+| **KV 容量（tokens / @1M 并发）** | **5,639,008 / 5.378×**（+ CPU offload tier **4,730 / 3,620,266**〔Round-9 K1-384+S1；pinned 48 GiB/rank〕→ 前缀内容容量 **9,259,274 / ≈8.83×**，+15% vs R8；109 S9 8,052,263） |
 | KV blocks | 7,502（L1 800 + L2 6,702） |
 | HBM KV 占用/卡 | 11.67 GiB（L1 6.45 + r4/r5 + GDN） |
-| 单流 bench（512 tok，temp0，thinking off） | essay **107–126** / code **234.2**（109 S9 后 code-only×8；bench 228.7）/ **224.3**（110 F3-v3；bench 228.3） / chat **163–176** tok/s |
+| 单流 bench（512 tok，temp0，thinking off） | essay **110–126** / code **≈229–230**（109 R10 栈 code-only×8 同窗；bench 220.7/228.5）/ **217–228**（110 行税包；bench 222.3） / chat **156–171** tok/s |
 | 并发 aggregate（c1 / c8 / c16 / c32） | **171 / 743 / 1,169 / 1,830** tok/s（109 终态验收） |
 | 投机接受长度 AL / step | **3.86–3.90 / 16.78–17.16 ms**（MTP5）；TTFT44 warm **132 ms（109）/ 142 ms（110）** |
 | GSM8K（50 题） / GSM8K-100 | **50/50**；GSM8K-100 97–100/100 |
@@ -627,6 +627,27 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **最终 gate（01:13）**：110 `2bb4901f`（async 在/env `d2c5f174` 16384/F3V3=1/config `c3386020`/plugin `d07d4aa4`）health 200@01:12:47 → verify ALL_OK → **gate 110 ALL_OK**；109 `66c1c279` → **gate 109 ALL_OK**。
 - **gamma 记录**：基础同 Round-7（末位状态两机 gate 双 ALL_OK；详见 `prof/ROUND8_CANDIDATES.md`、`prof/ROUND8_REPORT_AH_DRAFT.md`、`infra/r7_baseline/ROUND8_INFRA2_FINAL.md`）。
 
+## 3.13 第八轮（Round-9）—— 容量：K1-384 + S1 源码级池右尺寸（KEEP）；L1↑ 扩容线关闭（2026-12-21）
+
+- **用户（09:36）**：扩 L2(DVA)/L3(offload) 意义不大 → 重心 L1(HBM)；后（11:05）转源码级。
+- **KEEP**：
+  - **K1-384（config-only）**：`--kv-offloading-size 256→384` → CPU tier **4,730 chunks / 3,620,266 tokens / 412,280,422,400 B（384GiB；pinned 48 GiB/rank）**；**总 9,259,274（8.83×@1M，+15% vs R8 8,052,263）**；KV 5,639,008/7502 不变；C1 226.5≈base；用户判 L3 低价值保持 384；**K1-512 判负**（C1 −2.5~−4%/bench −7~−8%；CPU tier 上限 384）。
+  - **S1 源码级池右尺寸（apply `2b17543d`→B 热修 env）**：**GDN 768 / PLE 288 / SCRATCH_ROWS 192 / SCRATCH_MB 448**；**固定池 reclaim −0.368GiB**（free +0.37–0.47GiB）；start `bf2d5ebb`/plugin `be5ca6dc`/conn `5983ac02`/cfg `c3386020`；110 终态（R9）= S1。
+- **判负/关闭**：**GB34**（DVA_GB34→KV 10.71M/14,254 blocks/总 14,334,532，达预期但用户判 L2 低价值→撤回归档）；**H2 L1 1300/1250**（conc c8 848–900/888–924 vs base 964/960 → −5~−11%，随 L1↑ 单调变差）；**H3b batched 16384→8192**（c8 prefill 2.5×/c8 −7.5~−8.5%）；**H3c graph 4096→2048**；**S1e auto-L1 842**（L1 842/总 9,290,844；c8 prefill 2.6–3.2×→conc −8.5~−11%、TTFT 2K/8K +66~+200%）→ **L1↑ 扩容线关闭**；**K5 压缩/格式取消**；**CJ-8 外部池否**（DVA17 `pool_worker.py:531 AssertionError`）。
+- **资产**：S1 apply `2b17543d`（plugin `be5ca6dc` + conn `8838beac` + cfg `7ac59033`）；S1e `b262ad1f`；config.py:76 / conn getter / MAX 硬化 / 全树 env int() 清单 / revert byte-clean；S4a/S4b 审计留后续。
+- **gate 109 `66c1c279` / 110 `bf2d5ebb` 双 ALL_OK**。
+
+## 3.14 第九轮（Round-10）—— 吞吐战役：109 R10 栈 + 110 行税包终态；c4 +5–9%/c8 +4–5%；C1 ≈229–230 未达 250（2026-12-21 15:33 收口）
+
+- **用户（12/21）**：不搞 KV 容量，全力吞吐：C1 单流 250 tok/s、C4/C8 +20%。
+- **终态**：
+  - **109 = `7c6c297e`（R10 栈）**：li `4a513539`/ia `5482b68f`（routeA v3）+ hyper `b2df6f69`（HC_BS4）+ hc.py `93c059ea`（HC glue v2）+ gdn so `3e0cc447`（GDN norm tpT2）+ gather csrc `7d94672f`/so `f22e3ed9` + plugin `92fe0e8e`；env `ROUTE_A=1`+`GDN_NORM_CUSTOM=1`+`COMPRESS_FAST=0` override；KV 5,639,008/7502；CPU 2,413,255。
+  - **110 = `7e9ca5c6`（行税包终态）**：plugin `be5ca6dc`/li `4a513539`/ia `5482b68f`/hyper `b2df6f69`/hc.py `93c059ea`/gdn so `3e0cc447`/gather csrc `7d94672f`；env `GDN_NORM_CUSTOM=1`+`Q4_QSA_ROUTE_A_HOST=1`+`Q4_HC_BS4=1`+`Q4_QSA_S1_RIGHTSIZE=1`；KV 5,639,008/7502；CPU 4,730/3,620,266；总 9,259,274。
+- **KEEP 结果**：**109 R10 栈**：routeA v3（11→1 真命中，li_prep hits 88.5%；hit-but-small-gain +~2.3% code-only）、gather v3、GDN norm tpT2、**HC_BS4**（bf16 M-tile 16/32/48 GEMV；c4 −0.90ms/+3.5–4%、c8 −0.74ms/+2.4–2.7%、C1 0）、**HC glue v2**（silu 8-row+gate_mix rows≥8+combine_norm rpl2；c4 +1.3–1.7%、c8 +1.9–2.6%、C1 0；bitwise eq）；**实测 c4 +5–9%（585–628 vs base 556–579）、c8 +4–5%（992–1016 vs 950–967）；C1 ≈228.6–229.3≈base（−0.3% 噪声）；bench 220.7 base/214.8·228.5 R10；GSM50 49/50、GSM100 98/100、needle PASS**。**110 行税包**（复合臂 routeA v3+HC_BS4 + 行税包）：c4 597.3（+6.1% base/+3.6% 复合）、c8 1000.75（+6.7% base/+1.7% 复合）、bench 222.3、C1 217.2/227.9、probe c8 decode_step 27.00（−1.2–1.6ms）、GSM50 48/50、GSM100 97/100、needle PASS。
+- **否证/headroom**：**A4（`f788ed13`）** TTFT 750K +0.25%/131K −0.7%/code-only 217.8/217.9≈base → neutral → 回退，DVA host 线关闭；**CJ-5 TP_SHARD_QLI NO-GO**（LIv2 单 call ~680µs 固定开销、分片 ≤0–10µs/call+allgather 50–82µs/call → 净负）；HC combine_norm #22538 headroom（rowwise 慢/2D RP 300µs/带宽受限）；GDN recurrent tiling 已最优；routeA v3 理论 1.7–1.8ms/step 高估（hit-but-small-gain）；retention v2b 低优先；#27093 P2；S4a/S4b 不排；K5 取消。
+- **未达**：**C1 250 未达（109 ≈229–230 需 +8–9%；110 217–228 需 +10–15%）**；**C4/C8 +20% 未达（短窗 +4–9%）** → Round-11：c1 HC catlass tune（−0.3–0.5ms/+2–3%）、MoE 行税 kernel（c8 6.72ms；−1–2ms 估）、CJ-3 multistream、#27093 gated、上游 #25143/#25671/#27040、lean/扫参；C1 250 短中期 +6–12%（边界），C4 +6–16%/C8 +7–18% → +20% 需长线。
+- **gate 109/110 双 ALL_OK**；108 只读；110/109 owner=infra2。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|
@@ -685,6 +706,7 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - DFlash2 Phase-1（K7）：AL 3.98 <4.0、step 33.3ms（AL 相近但慢 ~11ms）；KV 仅 36k@32768。
 - `weight_nz_mode=2`、`HCCL_ALGO=NHR_V1`、`OMP_PROC_BIND=true`、MTP K7、greedy-verify、`skip-prep-pos`、PLE fast build 等（详见上游/本挣扎记录）。
 - 外部 KV 池（AscendStoreConnector）叠加 DVA17：启动断言失败（见 §3.5）。
+- **Round-9/10 否证/headroom**（详见 §3.13/§3.14）：K1-512、GB34（撤）、H2 1300/1250、H3b/H3c、S1e auto-L1（L1↑ 线关闭）、K5 取消、CJ-8 否、CJ-5 NO-GO、A4（neutral→DVA host 线关闭）、HC combine #22538（headroom）、GDN recurrent tiling 最优、routeA v3 hit-but-small-gain、retention v2b 低优先、#27093 P2、S4a/S4b 不排。
 - **Round-7/8 否证/headroom**（详见 §3.10/§3.12）：HC_GEMV int8（v1–v5：NoneType/Dynamo/M-tile=32/fallback 慢/rows6 慢 → headroom）、W8A8-GDN overlay（+1.06–1.66ms 慢）、GMM T1、K6/K7、#24952 P3、D1 dense 胜（CANN c4 −4~−6%/c8 −2~−5%）、LIv2（单流 0%/c8 噪声，headroom）、connector/offload 归因（**ABBA 判无显著回退；−8.8% 疑点收掉**；pin 排除）、A1+A2、A4（噪声）、#26204 pair、#22538（110 无改善）、lean v2、rows-gate、batch 32768/65536、async off。
 
 ---

@@ -1,41 +1,41 @@
-# Qwen4-35B-A3B（W8A8）容量态 后续优化机会点（2026-12-21 Round-8 更新）
+# Qwen4-35B-A3B（W8A8）后续优化机会点（2026-12-21 Round-11 更新）
 
-> 当前终态：**109 = start `66c1c279` + `Q4_QSA_COMPRESS_FAST=0`（S9）**；**110 = start `2bb4901f` + `F3V3=1` + config `c3386020` + plugin `d07d4aa4`**（C256 + F3-v3）。
-> 110 CPU tier **3,153 chunks / 2,413,255 tokens / 274,824,560,640 B（pinned 31.994 GiB/rank）** → **总 8,052,263 tokens（7.68×@1M，+42.8%）**；两机 KV 5,639,008 / 7502 不变；**两机 gate ALL_OK**。
-> 单流主判（code-only×8 中位 warm）：**109 234.2**（bench 228.7 交叉）/ **110 224.3**（bench 228.3 交叉）。
-> 详情见 README.md §3.10–§3.12 与 `prof/ROUND8_CANDIDATES.md`、`prof/ROUND8_TRACE.md`。
+> 当前终态（Round-10）：**109 = start `7c6c297e`（R10 栈：routeA v3+gather v3+GDN norm tpT2+HC_BS4+HC glue v2）**；**110 = start `7e9ca5c6` + plugin `be5ca6dc`（行税包终态；A4 已回退）**。
+> 容量：110 KV 5,639,008/7502 + CPU tier **4,730/3,620,266（384GiB；pinned 48 GiB/rank）→ 总 9,259,274（8.83×@1M）**；109 KV 5,639,008/7502 + CPU 2,413,255（总 8,052,263）；两机 gate ALL_OK。
+> 吞吐（同窗 warm）：**C1 code-only×8：109 ≈229–230 / 110 217–228**（bench 109 220.7–228.5 / 110 222.3）；**C4/C8：109 c4 585–628（+5–9% vs base 556–579）/ c8 992–1016（+4–5% vs 950–967）；110 c4 597.3（+6.1% base）/ c8 1000.75（+6.7% base）**。
+> 详情见 README.md §3.10–§3.14 与 `prof/ROUND10_CANDIDATES.md §1–§33`、`prof/ROUND10_REPORT_AJ_DRAFT.md`、`prof/ROUND11_CANDIDATES.md`。
 
-## 1. Round-8 已完结
-- **胜（KEEP）**：**109 S9**（`Q4_QSA_COMPRESS_FAST=0`；c8 +10–11%、prefill 0.565→0.186–0.192、**C8 Base 963 达标 969.1**、c1 中性）+ **110 F3-v3**（GDN 别名去重 → cpu tier 3153/2,413,255/274,824,560,640、pinned 31.994 GiB/rank、**总 8,052,263/+42.8%**；KV 不变；bench 228.3/code-only 224.3；GSM50 50/50、GSM100 97/100、needle PASS；acc 17.3/17.4；reload ✓；verify ALL_OK）。
-- **否证/headroom**：A1+A2 DVA gather（c8 877/923 vs 964/960 否）、A4 union host fast（+2.9%/+3.9% 噪声内，revert）、#26204 pair（长 TTFT −0.7/−0.3% 仅、吞吐 −0.7–4.6% 否）、#22538 HC combine_norm 行复用（108 bitwise 全过；110 无改善、GSM50 48/50 否）、lean v2（224.7/223.7 无益）、109 rows-gate（229.7<234.2、227.2<228.7，revert）、**batch 32768/65536、async off 扫参（全否→保持 16384+async on）**、HC int8 v4/v5（headroom）、LIv2（headroom）、D1 CANN（dense 胜）、W8A8-GDN、GMM T1、K6/K7、#24952 P3、connector/offload 归因（**ABBA 判无显著回退；−8.8% 疑点收掉**，pin 排除）。
-- **C-vs-ArmA ABBA（已跑；110 同窗）= 无显著回退**：A（F3-v3 offload ON）=code-only 219.3/233.0（均值 226.2）/bench 225.4/acc 17.35–17.45；B（ArmA 删 flag `1c54d2a5`）=212.1 冷/224.7（均值 218.4）/bench 224.9/acc 17.0–16.95 → bench −0.2%/acc +0.42ms（2.5%）/code-only +3.6%〔B1 冷拉低〕→ <±3–4%；**最终 gate 01:13 双 ALL_OK**。
+## 1. Round-9 / Round-10 已完结
+- **Round-9（容量）**：**K1-384（+15%；总 9,259,274）KEEP（CPU tier 上限 384）** + **S1 源码级池右尺寸 KEEP**（GDN768/PLE288/scratch192·448）；判负：K1-512、GB34（达预期 14,334,532→用户判 L2 低价值撤回归档）、H2 L1 1300/1250、H3b/H3c、S1e auto-L1 → **L1↑ 线关闭**；K5 压缩/格式取消；CJ-8 否。
+- **Round-10（吞吐）KEEP**：**109 R10 栈**（routeA v3+gather v3+GDN norm tpT2+HC_BS4+HC glue v2；c4 +5–9%/c8 +4–5%；C1 ≈229–230）；**110 行税包终态**（复合臂 routeA v3+HC_BS4 + 行税包 HC glue v2+GDN norm+gather v3；c4 +6.1%/c8 +6.7%）。
+- **否证/headroom**：CJ-5 TP_SHARD_QLI **NO-GO**（单 call ~680µs 固定开销）；A4 **neutral → 回退（DVA host 线关闭）**；HC combine #22538（headroom）；GDN recurrent tiling 最优；routeA v3 hit-but-small-gain（headroom）；retention v2b 低优先；#27093 P2；S4a/S4b 不排。
 
-## 2. 目标与剩余缺口
-- **C1 coding 250 tok/s（绝对目标，109 主攻）**：主判 code-only×8 中位（warm）；**109 post-S9 234.2 → +6.8%**（bench 228.7 交叉 +9.3%）；**110 F3-v3 224.3 → +11.5%**（bench 228.3 交叉 +9.5%）。
-  - C256 warm base 单跑 213.5 / bench 214.7（欠暖 209.3 作废）；**F3-v3 单跑 bench 228.3 ≈ ArmA 227.5 → 「C 固定开销 −8.8%」归因降级为噪声/待 ABBA**。
-  - **无 HC 下限** 109 238–242 / 110 229–236（HC int8 已否）。
-- **C4/C8**：**109 c8 ≥963 已达成（969.1）**；**110 改可达口径：相对 C256 ~962 提升约 +2.5–5%（≈985–1010）为可达目标；不对 1058（+9.8%）硬性**；chat 不设硬性（AL≈2.9 vs code 3.8–3.9）；如实记「trace 无 −0.3–0.7ms 单一 decode 短项」。
-- **110 CPU offload**：F3-v3 后 cpu tier 3,153 / 2,413,255（pinned 31.994 GiB/rank）；KV 5,639,008/7502 不变。
+## 2. 缺口（冲 250 / +20%）
+- **C1 250**：109 ≈229–230（需 +8–9%）；110 217–228（需 +10–15%）；**短中期组合 +6–12%（近似可达/边界）**。
+- **C4/C8 +20%**：109 c4 ~600→720 / c8 ~1003→1204；110 c4 597→716 / c8 1001→1201；**短窗 +6–16%（C4）/ +7–18%（C8）→ 差 4–14%/2–13% → +20% 需长线**。
+- 建议 **R10 续 → R11 两阶段**；每臂 C1 code-only×8 不劣化 + GSM/needle/safety/verify + 负→revert→gate。
 
-## 3. 剩余候选（按期望/可行性）
-| # | 机会 | 预估/证据 | 备注 |
+## 3. Round-11 候选（按 ms/step → %）
+| # | 机会 | 预估 | 备注 |
 |---|---|---|---|
-| 1 | **routeA host 微项**（gdnqsa 审计） | real −6–13ms TTFT（C1 +0.3–0.6%、C4/C8 +0.6–1.5%）；trace 佐证 prefill host `aten::item` 106ms(c4)/32(c8) | **等 apply sha；未 A/B** |
-| 2 | **扫参剩余**：`max_num_seqs=16`（conc≤8 预期 no-op）、`cudagraph_capture_sizes` bs=4/8（需源确认默认 capture 尺寸） | batch 32768/65536、async off 已否 → 保持 16384+async on | config-only；逐项 A/B |
-| 3 | **prefix-retention**（GPU 可命中不释放/仅压力 store；长 prompt 免 CPU load 0.3s/2 chunks） | 长 ctx/C8 复用省 0.1–0.4s TTFT；C1 44tok 无收益 | 设计/策略；需 reload 验证 |
-| 4 | **上游小项**：`#26047`（QSA MRoPE INT64 gather）、`#25235`（spec replay per-layer block tables，小修复/正确性）、`#25143`（shared gate add ~0.05–0.1ms）、`#24626`（CANN union_sparse_gen；op 已验）、`#26924`（QSA RoPE gather） | 合计 ~0.2–0.4ms + TTFT | 108 评估→逐项 A/B；#25183/#26755/#24952 否/P3 |
-| 5 | **#27093 gated**（persistent 2D-tiled QSA/MRoPE/GBSA/HC；rows≥32/64） | C4+ prefill 改善（上游 qsa_rmsnorm 4.4–4.6×/pack 5.8–17×）；C1/C2 prefill 负 → 需 gated | P2；mergeable=false，需 rebase |
-| 6 | **长线**：**HC GEMV bs≥4 走 MatMulV2**（trace 实证 c8 down 1.61+up 1.08ms/step；M-tile≥32 GEMV/bf16 tile）；MoE 行税（c8 6.72ms/step）；GDN recurrent 行税；GDN/QSA AscendC 重写；v0.35 升级/upstream-port | 大 | 多日/战略；本轮不做 |
-| 7 | **F3-v3 C1 复核**（双跑/同窗）、110 GSM100 97/100 复核（GSM50 50/50） | — | 门禁跟踪 |
-| 8 | 其它：KV fp8（GBSA dtype 阻塞，需 CANN）、DFlash2、static kernel、GPQA timeout/budget 口径 | — | 平台/长线 |
+| **P0-1** | **c1 HC catlass tune**（cannop-hc） | **−0.3–0.5ms/+2–3% C1** | c1 HC_GEMV hc_catlass 2.01ms（1.03+0.98）+hc_sm 0.53；candB c1 path 不变；108 rows{6,24,48}→110/109 A/B |
+| **P0-2** | **MoE 行税 kernel**（moeopt） | **+2–4% C8 / +1–2% C4 / +1–3% C1**（c8 6.72ms：GMM-SwiGLU 2.23/GMM-WNz 1.11/routing 0.83/unpermute 0.63/gating 0.475/gate_mul 0.40） | 新方案（GMM T1 已否）；108→A/B |
+| **P0-3** | **CJ-3 `MULTISTREAM_SHARED_EXPERT=1`** | **+1.3–4.6%/步**（CJYLZS） | 与 fused_mc2 互斥；108/审计→110 A/B |
+| **P0-4** | **上游小项**：#25143 gate_add **0.05–0.1ms/C1 +0.3–0.6%**；#24626/#26204 union_sparse_gen+meta **3–5ms/chunk（1–2ms TTFT；op 已有；mock 69d0bf54）**；#27040 子块 **1–5ms TTFT（中–高）**；#26924；#25671 ≤0.1ms；#27039 ≈0 | 合计 0.2–0.4ms + TTFT | 108 评估→按收益排 A/B |
+| **P1-1** | **HC 残余行税**（combine_norm 等） | c8 HC 3.24ms（combine_norm 1.25/gate_mix 1.14/silu 0.72）；glue v2 已采纳；新方案 −0.3–0.8ms | cannop-hc 108→A/B |
+| **P1-2** | **#27093 gated 可行性**（cannop-qsa 预研：diff 1018+/96−/7 文件；A2 ✓；rebase 5/6 冲突〔hardware_profile/split_qkv/gbsa/hc/qsa〕；**qsa_rmsnorm_mrope clean**；C1 回归根因=PR 未 gate qsa_rmsnorm+split_qkv；**建议仅 qsa_rmsnorm_mrope 单子项 cherry-pick+108 微测；全量 NO-GO/P2**） | 全量 C4/C8 +2–4%；单子项待测 | rows-gate `num_reqs≥2 & rows≥64`（env Q4_QSA_27093_MIN_ROWS） |
+| **P1-3** | **LIv2**：减 calls/step（draft 复用 ~−0.13ms trace）+短折叠（0.37–0.46ms 理论，需 108 NPUGraph real micro）+metadata cache（已做） | −0.1–0.5ms | 需 108 real micro（微测证固定开销主导） |
+| **P1-4** | **QSA c4/c8 剩余 ~0.2–0.4ms**：compress/#27093；dense fusion（cannop-dva 0.10–0.25ms）；proj 0 | 小项 | 逐项评估 |
+| **P1-5** | **lean v2（6caac988）**（headroom 重评）/ **扫参剩余**（max_num_seqs=16 no-op、cudagraph bs4/8、chunked prefill、scheduling） | lean +0.6–0.8% C1 理论；扫参未知 | 110/109 config-only A/B |
+| **P2** | **CJ-2 `NUM_GPU_BLOCKS_OVERRIDE`**（稳定编译）/ **CJ-4 BREAKABLE_CUDAGRAPH** / **retention v2b**（低优先/挂窗；apply 7566bc15）/ cudagraph bs4/8 / spec·AL 研究 / 长线 QSA-GDN 重写 / v0.35 | — | — |
 
 ## 4. 已实测否证（勿重做）
-- 速度态已下架；外部 DRAM KV 池×DVA17（不兼容）；DVA-off+offload（B 判负）；DVA L2 复用（重写 DVA，不做）；DVA GB=16 仅 15.88GiB（用 `QWEN4_QSA_DVA_MAX_BLOCKS=7154` 才精确 16.00GiB）；F3「2983」误算（已更正；F3-v3 3153/2,413,255 为终值）。
-- Round-4/5/6/7/8：**A1+A2 DVA gather**（877/923 c8 否）、**A4 union host fast**（噪声 revert）、**#26204 pair**（否）、**#22538**（110 无改善）、**lean v2**（无益）、**109 rows-gate**（229.7<234.2，revert）、**batch 32768/65536、async off**（全否→保持 16384+async on）、**HC_GEMV int8 v1–v5**（NoneType/Dynamo/M-tile=32/fallback 慢/rows6 慢 → headroom）、**W8A8-GDN overlay**（+1.06–1.66ms 慢）、**GMM T1**、**K6/K7**、**#24952**（P3）、**D1 dense 胜（CANN c4 −4~−6%/c8 −2~−5%）**、**LIv2 短折叠**（单流 0%/c8 噪声，3 gate bug → headroom）、**connector/offload 固定开销**（ABBA 无显著回退；−8.8% 疑点收掉；pin 排除；Python 0.15–0.16ms/step）、mamba-align、MTP two-stage、target lmhead int8、WO8-off、HC_GEMV NZ、#25183/#26755、#25857、#26683、#27090、C21/C22、super/static kernel、fused_mc2=2、renderer8、grid8192、weight_nz_mode=2、HCCL NHR_V1、OMP_PROC_BIND 等。
+- **Round-9/10**：K1-512、GB34（撤）、H2 1300/1250、H3b batched 8192、H3c graph 2048、S1e auto-L1 842（L1↑ 线关闭）、K5 压缩/格式（取消）、CJ-8 外部池（DVA17 不兼容）、**CJ-5 TP_SHARD_QLI NO-GO**、**A4 neutral（DVA host 线关闭）**、HC combine #22538（headroom）、GDN recurrent tiling（最优）、routeA v3（hit-but-small-gain）、retention v2b（低优先）、#27093 全量（P2/NO-GO）、S4a/S4b（不排）。
+- **更早**：A1+A2 DVA gather（877/923 c8 否）、lean v2（R8 无益）、batch 32768/65536/async off、#22538、HC_GEMV int8 v1–v5（headroom）、W8A8-GDN overlay（+1.06–1.66ms 慢）、GMM T1、K6/K7、#24952 P3、D1 dense 胜（CANN c4 −4~−6%/c8 −2~−5%）、LIv2 自研、connector/offload 归因（ABBA 无显著回退）、mamba-align、MTP two-stage、target lmhead int8、WO8-off、HC_GEMV NZ、#25183/#26755、#25857、#26683、#27090、C21/C22、super/static kernel、fused_mc2=2、renderer8、grid8192、weight_nz_mode=2、HCCL NHR_V1、OMP_PROC_BIND 等。
 
 ## 5. 口径/纪律
-- **C1 主判 = code-only×8 中位（warm，≥8 轮，code prompt 单流 512 tok）**；bench.py code r1–r8（弃 r1）中位交叉；C4/C8 = 512tok burst warm（c1/c2/c4/c8/c16）。
-- warm 协议：restart+75s+3×512tok；acc 弃前 2 轮；reload/长请求后 warm≥2–3min；记 decode_time/drafts/AL/tps。
-- 噪声：code-only×8 ±8%、bench ±3–5%；结论须同窗/ABBA+多轮中位；单（跑）不作定论。
-- 单变量/错峰/静默；负→revert→gate ALL_OK；容量臂须 KV/pinned/config_info/reload 全过 + 单流不劣化 + GSM/needle/verify。
-- trace：`prof/ROUND8_TRACE.md`（profiled 加性放大；用相对份额/次数/shape）；108 只读；改源码/配置后清 `torch_compile_cache` 再 restart；只 `docker restart` 不重建容器。
+- **C1 主判 = code-only×8 中位（warm，≥8 轮，code prompt 单流 512 tok）**；bench.py code r1–r8（弃 r1）中位交叉；C4/C8 = 512tok burst warm（c1/c2/c4/c8/c16）；**同窗 warm base 对账**（跨窗/单跑会偏高）。
+- warm 协议：restart+75s+3×512tok；acc 弃前 2 轮；reload/长请求后 warm≥2–3min；记 decode_time/drafts/AL/tps/prefill_s。
+- 理论收益须扣 graph/async 隐藏与 eager sync/launch 不可叠加（routeA 11→1 真命中但 +~2.3%）；微基准→E2E 兑现率；热权重上界近似。
+- 单变量/错峰/静默；负→revert→gate ALL_OK；rows<8 gated 保 C1；bitwise eq=True 门禁；108 微测用临时容器（现有镜像/sleep infinity/1 空闲卡/不碰旧部署/用后清理）。
+- 108 只读；110/109 owner=infra2。

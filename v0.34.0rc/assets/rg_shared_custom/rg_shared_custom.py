@@ -25,6 +25,7 @@ _RG_N = 385
 _RG_K = 2048
 _SM_N = 2048
 _SM_K = 64
+_MT_MAX_ROWS = 64  # [R11 M6] rows 17..64 -> catlass M-tile 32 path for RG gate/proj (bit-exact vs torch.mm)
 _HC = None
 _LOGGED = set()
 _SO_CANDIDATES = (
@@ -58,7 +59,7 @@ def _rg_supported(x, w, w_pad):
         w is not None and w.dtype == torch.bfloat16 and w.dim() == 2
         and int(w.shape[0]) == _RG_N and int(w.shape[1]) == _RG_K
         and x.dtype == torch.bfloat16 and x.dim() == 2 and x.is_contiguous()
-        and 1 <= int(x.size(0)) <= 16 and int(x.size(1)) == _RG_K
+        and 1 <= int(x.size(0)) <= _MT_MAX_ROWS and int(x.size(1)) == _RG_K
         and w_pad is not None and w_pad.dtype == torch.bfloat16 and w_pad.dim() == 2
         and w_pad.is_contiguous() and int(w_pad.shape[0]) == _RG_PAD_N
         and int(w_pad.shape[1]) == _RG_K
@@ -70,9 +71,14 @@ def _rg_impl(x: torch.Tensor, w: torch.Tensor, w_pad: torch.Tensor) -> torch.Ten
         return torch.mm(x, w.t(), out_dtype=torch.float32)
     if _rg_supported(x, w, w_pad):
         try:
-            out = torch.empty(int(x.size(0)), _RG_PAD_N, dtype=torch.float32, device=x.device)
-            _hc().hc_sm_gemm(x, w_pad, out, 1, 13)
-            _log_once("active", "active: rows=%d" % int(x.size(0)))
+            rows = int(x.size(0))
+            out = torch.empty(rows, _RG_PAD_N, dtype=torch.float32, device=x.device)
+            if rows <= 16:
+                _hc().hc_sm_gemm(x, w_pad, out, 1, 13)
+            else:
+                # [R11 M6] rows 17..64: catlass M-tile 32 (bit-exact vs torch.mm; -3.5us@24 / -2.7us@48)
+                _hc().hc_sm_gemm_mt(x, w_pad, out, 1, 32, 0)
+            _log_once("active", "active: rows=%d" % rows)
             return out
         except Exception as e:  # noqa: BLE001
             _log_once("err", "catlass failed, fallback torch.mm: %s: %s"
@@ -146,7 +152,7 @@ def _proj_supported(x, w):
         w is not None and w.dtype == torch.bfloat16 and w.dim() == 2
         and int(w.shape[0]) == _RG_N and int(w.shape[1]) == _RG_K and w.is_contiguous()
         and x.dtype == torch.bfloat16 and x.dim() == 2
-        and 1 <= int(x.size(0)) <= 16 and int(x.size(1)) == _RG_K
+        and 1 <= int(x.size(0)) <= _MT_MAX_ROWS and int(x.size(1)) == _RG_K
     )
 
 
@@ -157,9 +163,14 @@ def _proj_impl(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     if _proj_supported(x, w):
         pad = _proj_pad(w)
         try:
-            out = torch.empty(int(x.size(0)), _RG_PAD_N, dtype=torch.float32, device=x.device)
-            _hc().hc_sm_gemm(x, pad, out, 1, 13)
-            _log_once("proj_active", "proj active: rows=%d" % int(x.size(0)))
+            rows = int(x.size(0))
+            out = torch.empty(rows, _RG_PAD_N, dtype=torch.float32, device=x.device)
+            if rows <= 16:
+                _hc().hc_sm_gemm(x, pad, out, 1, 13)
+            else:
+                # [R11 M6] rows 17..64: catlass M-tile 32 (bit-exact vs torch.mm; -3.5us@24 / -2.7us@48)
+                _hc().hc_sm_gemm_mt(x, pad, out, 1, 32, 0)
+            _log_once("proj_active", "proj active: rows=%d" % rows)
             return out
         except Exception as e:  # noqa: BLE001
             _log_once("proj_err", "proj catlass failed, fallback mm: %s: %s" % (type(e).__name__, str(e)[:160]))

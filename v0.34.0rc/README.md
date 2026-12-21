@@ -9,7 +9,7 @@
 | **KV 容量（tokens / @1M 并发）** | **5,639,008 / 5.378×**（+ CPU offload tier **4,730 / 3,620,266**〔Round-9 K1-384+S1；pinned 48 GiB/rank〕→ 前缀内容容量 **9,259,274 / ≈8.83×**，+15% vs R8；109 S9 8,052,263） |
 | KV blocks | 7,502（L1 800 + L2 6,702） |
 | HBM KV 占用/卡 | 11.67 GiB（L1 6.45 + r4/r5 + GDN） |
-| 单流 bench（512 tok，temp0，thinking off） | essay **110–126** / code **≈229–230**（109 R10 栈 code-only×8 同窗；bench 220.7/228.5）/ **217–228**（110 行税包；bench 222.3） / chat **156–171** tok/s |
+| 单流 bench（512 tok，temp0，thinking off） | essay **112–128** / code **224–234**（109 R11 终态；bench 229.1）/ **222–223**（110 R11 终态；bench 216.4） / chat **160–175** tok/s |
 | 并发 aggregate（c1 / c8 / c16 / c32） | **171 / 743 / 1,169 / 1,830** tok/s（109 终态验收） |
 | 投机接受长度 AL / step | **3.86–3.90 / 16.78–17.16 ms**（MTP5）；TTFT44 warm **132 ms（109）/ 142 ms（110）** |
 | GSM8K（50 题） / GSM8K-100 | **50/50**；GSM8K-100 97–100/100 |
@@ -649,6 +649,20 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **代码资产（Round-10，随本轮入库）**：`patches/apply_q4_qsa_route_a_host_v3.py`（routeA v3；li `4a513539`/ia `5482b68f`）、`patches/apply_q4_hc_bs4_gemv.py` + `assets/hc_bs4/{hc_bs4_custom.py 00e0b84f, hc_bs4_ops.so 175cd303}`（HC_BS4 + c1 up-tune）、`patches/apply_q4_hc_glue_opt.py`（HC glue v2 → hc.py `93c059ea`）、`patches/apply_q4_gdn_norm_tpt2.py` + `assets/gdn_norm_custom/gdn_norm_ops_tpt2.so`（GDN norm tpT2；源见 `assets/src/gdn_norm_ext/gdn_norm_launch.cpp` tpT auto 行）、`patches/apply_q4_dva_gather_v3.py`（DVA gather v3 csrc-only）、`patches/apply_q4_qsa_s1_rightsize.py`（Round-9 S1 池右尺寸）。apply 顺序建议：S1 → routeA v3 → HC_BS4 → HC glue v2 → GDN norm tpT2 → gather v3（各脚本自带 `--status/--revert`，逐项可回退）。
 - **gate 109/110 双 ALL_OK**；108 只读；110/109 owner=infra2。
 
+
+## 3.15 第十轮（Round-11）—— 吞吐第二波：M5（MoE GMM1-TL）+ M6（RG gate/proj rows17–64）+ #27093（TTFT 8K −15%）+ up-tune 中性（2026-12-21 19:1x 收口）
+
+- **终态**：**110=`1bbb3f48`**（plugin `be5ca6dc`/li `4a513539`/ia `5482b68f`/hyper `b2df6f69`/hc.py `93c059ea`/gdn so `3e0cc447`/gather `7d94672f`/rms `4e15cd5e`+qsa `2f59b3c4`〔+boot hook `31e016a4`〕/M6 `rg_shared_custom.py fc03f1ef`+`hc_sm_gemm_ops.so`/`hc_bs4_ops.so` `a165dd20`〔superset〕/up-tune `hc_bs4_custom.py 00e0b84f`/M5 `apply_q4_moe_gmm1_tl.py d631381f`+`libtl_proto.so f889c7c3`；env `GDN_NORM_CUSTOM=1`+`Q4_QSA_ROUTE_A_HOST=1`+`Q4_HC_BS4=1`+`Q4_QSA_S1_RIGHTSIZE=1`；KV 5,639,008/7502；CPU 4,730/3,620,266；总 9,259,274）；**109=`0c8fe17d`**（同栈；plugin `92fe0e8e`；env `ROUTE_A=1`+`GDN_NORM_CUSTOM=1`+`COMPRESS_FAST=0` override；KV 5,639,008/7502；CPU 2,413,255）。**双机 gate ALL_OK**。
+- **KEEP**：
+  * **M5（MoE GMM1 → `GroupedMatmulSwigluQuantWeightNzTensorList`，每专家 W13 lists；env `Q4_MOE_GMM1_TENSOR_LIST=1`；`w8a8_dynamic.py` 补丁 + `libtl_proto.so`；GMM2 不变）**：**110 c4 624.1/624.4（mean 624.2）/ c8 1013.1/1016.2（mean 1014.7）；109 c4 625.2/633.0 / c8 1028.5/1012.5**；code-only 中位 110 [222.5,222.3,223.1]/109 [224.3,234.3,230.0]；bench r2–r8 中位 110 216.4/109 229.1；GSM50 49/50·GSM100 98/100（110）/48/50·97/100（109）；needle/safety 8/8/verify ALL_OK。
+  * **M6（RG gate/proj catlass rows 17–64；`hc_sm_gemm_mt` M-tile32）**：`rg_shared_custom.py fc03f1ef` + `hc_sm_gemm_ops.so`/`hc_bs4_ops.so a165dd20`（**两 SO 统一 superset**）；108 bit-exact eq=True + graph replay eq；`proj active rows=32`；**c4/c8 decode_step −0.23/−0.29ms**（110 probe c8 26.68/c4 22.34；109 26.75/22.46）。
+  * **#27093（单子项 `qsa_rmsnorm_mrope` persistent 2D-tiled；rows-gate `num_reqs≥2 & rows≥64`；旧 kernel fallback）**：rms `4e15cd5e`/qsa `2f59b3c4`；**boot hook `31e016a4`**（P1b `_restore()` 重置 qsa.py→每次 boot 自动补齐；apply v2 `5c3f8da0` 两阶段原子；`--status` applied=True/rms_patched=True/qsa_patched=True）；**TTFT 8K（8216 tok）0.8885s（−15% vs 基线）**；TTFT 44 0.3129/2K 0.5835/131K 10.7437；bit-exact 全 True（108 rows 1–8192）。
+  * **up-tune（`hc_bs4_custom.py 00e0b84f`；rows≤32 up kernel bdim20）**：实测**中性**（保留）。
+- **判负/回退**：**M1 事故**（110 start `893b288b`：GSM50 0/50、GSM100 0/100、needle FAIL、safety 0/8→revert；M1 暂停）；**LIv2 短折叠 3 件套**（needle 131K FAIL：chunked prefill 下 `seq_lens_cpu` chunk 级 128–1056 ≪ 2051→gate 判 short→短折叠在 L=131058〔compressed 32764 groups > block_topk 512〕误开→identity groups 取 [0..511] 非 topk→FAIL；回退 110 `41926def`/hint hook 删；**不重排**；修法：hint 总长上界/可见压缩组数≤512+长 ctx 拒绝/108 chunked prefill 长 ctx+实机 needle+gated 日志）；**retention v2**（hook 早退后/async load-hit 不覆盖）；**M6 首版 fallback**（aiv_probe 模块名碰撞→统一 superset 修复后 KEEP）；**#25143**（本窗 no-op：SP-only→fuse_gate_add=False；适配版后置）；**A4**（neutral→DVA host 线关闭）；**c1-int8**（冷测 int8≈bf16→撤销）。
+- **教训**：Dynamo 侧信道（opaque custom-op Python vs Dynamo traced reader；模块级 env/`__import__("os")` 门控）；**aiv_probe 模块名碰撞**（`spec_from_file_location` 同名返回先加载模块→统一 same SO/superset）；**P1b 重置→boot hook**（`apply_p1b_v034.py` `_restore()` 重置 qsa.py）；**chunk 级 seq_lens→needle 131K**（gate 必须总长上界 + 压缩组数≤512）；M5 需 vendor op_proto InferShape（`libtl_proto.so`）。
+- **未达**：**C1 250 未达**（109 224–234/110 222–223）；**C4/C8 +20% 未达**（c4 624–633 / c8 1013–1029）→ Round-12：CJ-3、MoE 行税残余（GMM2/GMM1 后续）、#25143 适配版、短折叠修复版、#24626 pair、lean/扫参、HC 残余、AL/spec。
+- **代码资产（Round-11，随本轮入库）**：`patches/apply_q4_qsa_27093_rmsnorm_gate.py`（`5c3f8da0`；rms `4e15cd5e`/qsa `2f59b3c4`）、`patches/apply_q4_qsa_27093_boot_hook.py`（`31e016a4`）、`patches/apply_q4_moe_gmm1_tl.py`（`d631381f`）+ `assets/moe_gmm1_tl/libtl_proto.so`（`f889c7c3`）、`assets/hc_bs4/{hc_bs4_ops.so a165dd20, hc_bs4_custom.py 00e0b84f}`、`assets/rg_shared_custom/{hc_sm_gemm_ops.so a165dd20, rg_shared_custom.py fc03f1ef}`。apply 顺序建议：#27093（hook `--apply`）→ M6 覆盖 2 SO/py → M5 apply（`Q4_MOE_GMM1_TENSOR_LIST=1`）。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|
@@ -707,6 +721,7 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - DFlash2 Phase-1（K7）：AL 3.98 <4.0、step 33.3ms（AL 相近但慢 ~11ms）；KV 仅 36k@32768。
 - `weight_nz_mode=2`、`HCCL_ALGO=NHR_V1`、`OMP_PROC_BIND=true`、MTP K7、greedy-verify、`skip-prep-pos`、PLE fast build 等（详见上游/本挣扎记录）。
 - 外部 KV 池（AscendStoreConnector）叠加 DVA17：启动断言失败（见 §3.5）。
+- **Round-11 否证/headroom**（详见 §3.15）：M1 事故（gate_add；GSM 0%/needle FAIL）、LIv2 短折叠（needle 131K FAIL→修法后置）、retention v2、M6 首版 fallback（已修）、#25143 暂停（适配后置）、A4（neutral→DVA host 关）、c1-int8（冷测≈bf16→撤销）。
 - **Round-9/10 否证/headroom**（详见 §3.13/§3.14）：K1-512、GB34（撤）、H2 1300/1250、H3b/H3c、S1e auto-L1（L1↑ 线关闭）、K5 取消、CJ-8 否、CJ-5 NO-GO、A4（neutral→DVA host 线关闭）、HC combine #22538（headroom）、GDN recurrent tiling 最优、routeA v3 hit-but-small-gain、retention v2b 低优先、#27093 P2、S4a/S4b 不排。
 - **Round-7/8 否证/headroom**（详见 §3.10/§3.12）：HC_GEMV int8（v1–v5：NoneType/Dynamo/M-tile=32/fallback 慢/rows6 慢 → headroom）、W8A8-GDN overlay（+1.06–1.66ms 慢）、GMM T1、K6/K7、#24952 P3、D1 dense 胜（CANN c4 −4~−6%/c8 −2~−5%）、LIv2（单流 0%/c8 噪声，headroom）、connector/offload 归因（**ABBA 判无显著回退；−8.8% 疑点收掉**；pin 排除）、A1+A2、A4（噪声）、#26204 pair、#22538（110 无改善）、lean v2、rows-gate、batch 32768/65536、async off。
 

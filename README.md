@@ -8,6 +8,7 @@
 - **Round-9（容量）**：`--kv-offloading-size 384`（CPU tier **4,730/3,620,266**；pinned 48GiB/rank；**总 9,259,274 / +15%**）+ **S1 源码级池右尺寸**（GDN 768/PLE 288/scratch 192·448）；L1↑ 扩容线（1300/1250/auto）实测 c8 −5~−11% → 关闭。
 - **Round-10（吞吐）**：**109 R10 栈（`7c6c297e`：routeA v3+gather v3+GDN norm tpT2+HC_BS4+HC glue v2）**：C1 code-only×8 **≈229–230**（同窗 base 229.3；未达 250）；**c4 +5–9% / c8 +4–5%**；**110 行税包终态（`7e9ca5c6`/plugin `be5ca6dc`）**：C1 217–228 / bench 222.3 / **c4 +6.1% / c8 +6.7%**；两机 gate ALL_OK。
 - **Round-11（吞吐第二波）**：**110 `1bbb3f48` / 109 `0c8fe17d`**；**KEEP：#27093（qsa_rmsnorm_mrope persistent；TTFT 8K −15%）+ M6（c4/c8 decode −0.23/−0.29ms）+ M5（MoE GMM1-TL：110 c4 624/c8 1015；109 c4 625–633/c8 1012–1029）+ up-tune 中性**；判负：M1 事故、LIv2 短折叠 needle FAIL、retention v2、M6 首版 fallback、#25143 暂停、A4；**两机 gate ALL_OK；C1 250 / C4/C8 +20% 仍未达**。
+- **Round-12（夜间复审：TP2 翻案 KEEP + compress + pair + HC R12；三机终态）**：**110 `896cee61` / 109 `aa9e0ecd` / 108 `e68ed359`**（三机 gate ALL_OK；110/108=TP2+compress(+pair)；109=TP2+pair+compress）；**KEEP：TP2**（110 A-B-A：Δ c1 −0.12/c4 −0.52/c8 −0.39ms；conc c4 +2.4%/c8 +4.3%；+0.6% C1）、**compress MIN_ROWS=24**（三机；probe c4 −0.56~−0.67/c8 −0.32~−0.42ms）、**pair**（TTFT 2K −21%；109 bench +2.7%）、**HC R12**（c8 +2.4–2.6%；probe c4 −0.39~−0.41ms）；判负/归档：CJ-3（c4 −11%/c8 −11%）、短折叠（capture-frozen）、TP-partial 旧版、M1、C-only/A、lean-64、dense fusion、A4、CJ-5、gather v4、retention v2b、straggler、HC R14（int8/AscendC）、R13-E（neutral）；**host 归因 P0-0**：sample_tokens 5.5–6.5ms（wall 86%）/run_fullgraph×2 0.90–1.10/Rejection 1.26–1.50/compute_logits 0.75–0.95；trace 确认 M5 TensorList/pair/gather v3（−29%）/dense（−12%）；**comm 36%=skew 勿立项**；**缺口 C1 110 +12–13%/109 +7–12%、c4 +7–14%、c8 +7–12% → +20% 长线**。
 
 > 完整复现步骤见 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**；配置/补丁/脚本在 [`v0.34.0rc/`](v0.34.0rc/)
 > 外部仓库引用与许可声明见 [`v0.34.0rc/THIRD_PARTY_NOTICES.md`](v0.34.0rc/THIRD_PARTY_NOTICES.md)；
@@ -26,7 +27,7 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 | 负载 | **容量态**（DVA17/mode6 + offload 256） |
 |---|---:|
 | essay（散文） | **107–126**（Round-8 波动） |
-| code（代码） | **224–234**（109 R11 终态 code-only×8；bench 229.1）/ **222–223**（110 R11 终态；bench 216.4） |
+| code（代码） | **221–222**（110 TP2 终态 code-only×8）/ **~230**（109 TP2+compress；bench 234.8 pair） |
 | chat（对话） | **163–176** |
 
 - 投机接受长度 AL **3.86–3.90**、step **16.78–17.16 ms**（MTP5）；TTFT44 warm **132 ms（109）/ 142 ms（110）**。
@@ -131,11 +132,13 @@ MTP K7、DFlash2 Phase-1（AL 3.98、step 33.3ms）、C21/C22、**外部 DRAM KV
 
 - **第八/九轮（Round-9/10）否证/headroom**（详见 `v0.34.0rc/README.md §3.13/§3.14`）：**K1-512**（C1 −2.5~−4%/bench −7~−8%；CPU tier 上限 384）、**GB34**（DVA_GB34→14,334,532；用户判 L2 低价值→撤）、**H2 L1 1300/1250**（c8 −5~−11%）、**H3b batched 8192**、**H3c graph 2048**、**S1e auto-L1 842**（c8 −8.5~−11%）→ **L1↑ 线关闭**、**K5 压缩/格式取消**、**CJ-8 外部池否**（DVA17 不兼容）、**CJ-5 TP_SHARD_QLI NO-GO**（单 call ~680µs 固定开销）、**A4**（TTFT neutral→DVA host 线关闭）、**HC combine #22538**（headroom）、**GDN recurrent tiling**（最优）、**routeA v3**（hit-but-small-gain）、**retention v2b**（低优先）、**#27093**（P2）、**S4a/S4b**（不排）。
 
-## 后续优化机会点（Round-11 终态后 → Round-12）
-- **Round-12（冲 250/+20%）**：**CJ-3 multistream（每步 −1.3~−4.6%）**、**MoE 行税残余（GMM2/GMM1 后续）**、**#25143 适配版（allow SP-only+P1 tail 接 routed+gate_is_sigmoid）**、**LIv2 短折叠修复版（hint 总长上界/可见压缩组数≤512）**、**#24626 pair（apply 877a1288）**、lean/扫参、HC 残余（combine_norm 等）、AL/spec 长线。
-- **缺口**：**C1 250 未达**（109 224–234 / 110 222–223 → 需 +7–12%）；**C4/C8 +20% 未达**（c4 624–633 / c8 1013–1029 → 需 +15–18%）→ **+20% 需长线**。
-- **已否/headroom**：M1 事故、LIv2 短折叠（needle FAIL→修法后置）、retention v2、M6 首版 fallback（已修）、#25143 暂停（适配后置）、A4 neutral（DVA host 线关闭）、c1-int8、CJ-5 NO-GO、HC combine #22538、GDN recurrent tiling、K5 取消、CJ-8、routeA v3（hit-but-small-gain）、retention v2b 低优先、#27093 P2、S4a/S4b 不排、lean（headroom）、batch 32768/65536/async off、#22538、D1 CANN、W8A8-GDN、GMM T1、K6/K7、#24952 P3、GB34/K1-512/H2/H3b/H3c/S1e。
-- **数据**：`prof/ROUND8_TRACE.md`（β=行税+HC GEMV→MatMulV2）；`prof/ROUND10_CANDIDATES.md §33`；`prof/ROUND10_REPORT_AJ_DRAFT.md`。
+- **第十一轮（Round-12）否证/headroom**（详见 `v0.34.0rc/README.md §3.16`）：**CJ-3**（c4 −11.1%/c8 −11.3%；+RG=0 否）、**短折叠**（capture-frozen→needle FAIL；归档/device 动态长线）、**TP-partial 旧版**（SP/SEDP/TP1 归档；TP2 翻案 KEEP）、**M1**（Dynamo 侧信道事故）、**C-only/A**（C determinism fail/A 待重设计）、**lean-64**（neutral）、**dense fusion**（vis≥556 慢）、**A4**（neutral→DVA host 关闭）、**CJ-5**（NO-GO）、**gather v4**（~0）、**retention v2b**（reload-only）、**straggler**（不立项）、**HC R14**（int8 关账/AscendC 慢于 Triton→headroom/MT-split 不采纳）、**R13-E**（neutral，hot 未冷兑现；教训 GEMV 冷测）、**#27093 全量**（P2）。
+
+## 后续优化机会点（Round-12 终态后 → Round-13）
+- **Round-13（冲 250/+20%）**：**host 归因 P0-0 削减**（v5 `run_fullgraph` build/resolve 缓存 0.90–1.10ms/步 最大单项；Rejection verify 融合/减 launch 1.26–1.50；compute_logits v5 pad 索引缓存 0.75–0.95）、**AL/spec K4/K6 probe**（K4 净 step 估 −0.45~−1.0ms〔−2.8~−3.8%〕；tok_per_step ≥K5×0.99 且 step −2.5–3.5% → C1 +2.5–3%）、**GDN recurrent 重写**（c8 −0.3–0.6ms/+1.1–2.2%）、**HC AscendC cn/gm**（1h gate ≤8µs@48；−0.3–0.5ms c4/c8）、**#27093 子项**（pack/GBSA prep/HC combine；compress 已 KEEP）、**pair multi-req**（proto PASS；TTFT 1–2% 上限低优）、**retention v2b**（reload-only 低优）、**短折叠 device 动态重设计**、②d host-tiling override（长线）、M4 长线、AL/spec 建模。
+- **缺口**：**C1 250 未达**（110 ~221–222 / 109 ~230 → 需 +12–13% / +7–12%）；**C4/C8 +20% 未达**（110 c4 633 / c8 1051；109 c4 618 / c8 1043；需 +7–14% / +7–12%）→ **+20% 需长线**。
+- **已否/headroom（R12）**：CJ-3（含 +RG=0）、短折叠（capture-frozen）、TP-partial 旧版（SP/SEDP/TP1）、M1 事故、C-only（determinism fail）/A（待重设计）、lean-64、dense fusion（vis≥556 慢）、A4、CJ-5 NO-GO、gather v4 ~0、retention v2b（reload-only）、straggler 不立项、HC R14（int8 关账/AscendC 原型慢于 Triton→headroom/MT-split 不采纳）、R13-E neutral（hot 未冷兑现）、#27093 全量 P2。
+- **数据**：`prof/ROUND12_TRACE.md`（c1/c8 kernel、comm skew、host 归因）；`prof/ROUND12_CANDIDATES.md §1–§22`；`prof/ROUND12_REPORT_AL_DRAFT.md`；`gdnqsa/ROUND12_NEGATIVE_REVISIT.md`。
 - 其它：KV fp8（GBSA dtype 阻塞；需 CANN）、DFlash2、static kernel、GPQA timeout/budget 口径等。
 
 ## 引用与声明（摘要）

@@ -1,40 +1,42 @@
-# Qwen4-35B-A3B（W8A8）后续优化机会点（2026-12-21 Round-12 更新）
+# Qwen4-35B-A3B（W8A8）后续优化机会点（2026-12-22 Round-13 更新）
 
-> 当前终态（Round-11）：**110 = start `1bbb3f48` + plugin `be5ca6dc`**；**109 = start `0c8fe17d` + plugin `92fe0e8e`**（同栈：routeA v3 + HC_BS4 + HC glue v2 + GDN norm tpT2 + gather v3 + **#27093 rmsnorm persistent（+boot hook）** + **M6 RG/proj rows17–64** + **M5 MoE GMM1-TL** + up-tune 中性）。双机 gate ALL_OK。
+> 当前终态（Round-12 夜）：**110 = start `896cee61`**（TP2+compress+pair+HC R12+M5+M6+#27093+up-tune）；**109 = start `aa9e0ecd`**（TP2+pair+compress+HC R12+M5+M6+#27093；plugin `22717175`/gbsa `6bd7d955`；qsa `4572ae8f`/hw `a993031f`）；**108 = start `e68ed359`**（110 栈 clone；plugin `6da751ef`）；**三机 gate ALL_OK**。
 > 容量：110 KV 5,639,008/7502 + CPU tier **4,730/3,620,266（384GiB；pinned 48 GiB/rank）→ 总 9,259,274（8.83×@1M）**；109 KV 5,639,008/7502 + CPU 2,413,255（总 8,052,263）。
-> 吞吐（终态窗）：**C1 code-only×8：109 [224.3,234.3,230.0]（bench 229.1）/ 110 [222.5,222.3,223.1]（bench 216.4）**；**c4/c8：110 624.2/1014.7；109 625–633/1012–1029**；**#27093 TTFT 8K 0.8885s（−15%）**；probe c8 decode_step 26.68（110）/26.75（109）、c4 22.34/22.46。
-> 详情见 README.md §3.10–§3.15 与 `prof/ROUND11_REPORT_AK_DRAFT.md`、`prof/ROUND11_CANDIDATES.md`、`prof/ROUND11_CODE_ASSETS.md`。
+> 吞吐：**C1 code-only×8：110 TP2 med [221.5,222.5,222.0]（+0.6% vs base）/ 109 ~230（bench 234.8 pair）**；**c4/c8：110 TP2 conc 632.9/1051.2（+2.4%/+4.3%）、compress probe 22.30/26.38；109 pair 618.45/1043.35、compress 21.90/26.36**；#27093 TTFT 8K 0.8885s（−15%）；pair TTFT 2K −21%。
+> 详情见 README.md §3.10–§3.16、`prof/ROUND12_REPORT_AL_DRAFT.md`、`prof/ROUND12_TRACE.md`、`prof/ROUND12_CANDIDATES.md`、`prof/ROUND12_CODE_ASSETS.md`、`gdnqsa/ROUND12_NEGATIVE_REVISIT.md`。
 
-## 1. Round-10 / Round-11 已完结
-- **Round-10（吞吐）KEEP**：109 R10 栈（`7c6c297e`；c4 +5–9%/c8 +4–5%；C1 ≈229–230）+ 110 行税包（`7e9ca5c6`/`be5ca6dc`；c4 +6.1%/c8 +6.7%）。
-- **Round-11（吞吐第二波）KEEP**：**#27093**（`qsa_rmsnorm_mrope` persistent；rows-gate `num_reqs≥2 & rows≥64`；**TTFT 8K −15%**；boot hook `31e016a4` 解决 P1b `_restore()` 重置 qsa）、**M6**（RG gate/proj catlass rows 17–64；**c4/c8 decode −0.23/−0.29ms**；两 SO 统一 superset `a165dd20`）、**M5**（MoE GMM1-TL；**110 c4 624/c8 1015；109 c4 625–633/c8 1012–1029**）、**up-tune**（中性）。
-- **Round-11 判负**：M1 事故（gate_add；GSM 0%/needle FAIL）、LIv2 短折叠（needle 131K FAIL：chunk 级 seq_lens gate 误开）、retention v2、M6 首版 fallback（aiv_probe 同名；已修）、#25143（SP-only no-op；适配后置）、A4（neutral→DVA host 关）、c1-int8（冷测≈bf16→撤销）。
-- **更早**：CJ-5 NO-GO、HC combine #22538 headroom、GDN recurrent optimal、K5 取消、CJ-8、#27093 全量 P2、S4a/S4b 不排。
+## 1. Round-11 / Round-12 已完结
+- **Round-11（吞吐）KEEP**：#27093（qsa_rmsnorm_mrope；TTFT 8K −15%）、M6（c4/c8 decode −0.23/−0.29ms）、M5（MoE GMM1-TL；c4 624/c8 1015）、up-tune 中性。
+- **Round-12（夜间/复审）KEEP**：**TP2**（#25143 gate_add 适配版；复审翻案：110 A-B-A Δ c1 −0.12/c4 −0.52/c8 −0.39ms；conc c4 +2.4%/c8 +4.3%；三机）；**compress MIN_ROWS=24**（三机；probe c4 −0.56~−0.67/c8 −0.32~−0.42ms）；**pair**（TTFT 2K −21%；109 sync bench +2.7%）；**HC R12**（c8 +2.4–2.6%）。
+- **Round-12 判负/归档**：CJ-3（c4 −11%/c8 −11%；+RG=0 否）、短折叠（capture-frozen→归档/device 动态）、TP-partial 旧版（SP/SEDP/TP1）、M1、C-only/A、lean-64、dense fusion（vis≥556 慢）、A4、CJ-5 NO-GO、gather v4 ~0、retention v2b（reload-only）、straggler 不立项、HC R14（int8 关账/AscendC 慢于 Triton→headroom/MT-split 不采纳）、R13-E neutral（hot 未冷兑现；GEMV 冷测）、#27093 全量 P2。
+- **更早**：CJ-5、HC combine #22538、GDN recurrent tiling 最优、K5 取消、CJ-8、S4a/S4b 不排；R8/R9/R10 否证见 §3.10–§3.15。
 
 ## 2. 缺口（冲 250 / +20%）
-- **C1 250**：109 224–234（≈229；需 +7–12%）；110 222–223（需 +12–13%）。
-- **C4/C8 +20%**：110 c4 624→720（需 +15%）、c8 1015→1210（需 +19%）；109 c4 ~629→725、c8 ~1021→1210。**需 +15–18% → 组合/长线**。
+- **C1 250**：110 ~221–222（需 +12–13%）；109 ~230（需 +7–12%）。
+- **C4/C8 +20%**：110 c4 633→676（+7%）、c8 1051→1125（+7%）；109 c4 618→705（+14%）、c8 1043→1163（+12%）。
+- **主方向（R12 host 归因）**：**sample_tokens 5.5–6.5ms/步 ≈ exec 10.8 + sample 5.8 ≈ wall 19.4 的 86%（host 接近关键路径）**；`sample 2.2–2.7`（compute_logits 0.75–0.95；Rejection 1.26–1.50〔verify_chunks 0.88–1.03 = rejection_sample 0.56–0.75（6 launch+~12 new_empty）+余 0.24〕）；`spec.propose 1.9–2.3`（**run_fullgraph×2 0.90–1.10 最大单项**）；`AsyncOutput.get_output 14–29ms`=copy_event.synchronize（含 device compute ~18.5ms；非纯 host）。
 
-## 3. Round-12 候选（按优先级）
+## 3. Round-13 候选（按优先级；ms/步）
 | # | 机会 | 预估 | 备注 |
 |---|---|---|---|
-| **P0-1** | **CJ-3 `MULTISTREAM_SHARED_EXPERT=1`** | 每步 **−1.3~−4.6%**（CJYLZS） | 与 fused_mc2 互斥；108/审计→110 A/B；C1/C4/C8 均可能；门禁全 |
-| **P0-2** | **MoE 行税残余（GMM2/GMM1 后续）** | c8 MoE 6.72ms 剩余（GMM2 1.11→?；routing/unpermute/gating 等）；估 −0.5–1.5ms | moeopt 108→A/B；M5 已改 GMM1（W13 lists）；GMM2 仍单 tensor |
-| **P1-1** | **#25143 适配版 gate_add** | rows6 −7µs/call；C1 +~1.3%、c4/c8 +0.8–0.9%（估算） | **需 allow SP-only + P1 tail 接 routed + gate_is_sigmoid**；5 文件 rebase 9 hunks；HC 部分（hc.py/hc_fused）未动；M1 事故教训（Dynamo 路径）；cannop-qsa+cannop-hc 合 patch |
-| **P1-2** | **LIv2 短折叠修复版** | 108 NPUGraph 4.48× L512 → **C1 ~+2.0–2.1%、c8 ~+1.2%** | **修法**：hint 用总长上界（positions/logical_positions/compressed seq_lens host）非 chunk；gate 判**可见压缩组数 ≤512 + 长 ctx 显式拒绝**；108 含 chunked prefill 长 ctx + 实机 needle 131K + gated 日志；Order B short→routeA v3→hint；3 件套 apply `417aea0a`/短折叠 `35ed9909`（需修 hint） |
-| **P1-3** | **#24626 pair（USG+META_CACHE）** | 108 原型 USG graph 192.7µs、10-layer 1.93ms；TTFT/长 prefill 1–2ms | pair apply v2 `877a1288`/mock `39c35e9b`；base plugin be5ca6dc/gbsa ee8767c0→`eaba210b`/`6bd7d955`；env META_CACHE=1+SPARSE_GEN=1；低优先（cannop-dva 主）；`<import>` 已去 |
-| **P1-4** | **lean v2（6caac988）**（headroom 重评） / **扫参剩余**（max_num_seqs=16 no-op、cudagraph bs4/8、chunked prefill、scheduling） | lean +0.6–0.8% C1 理论；扫参未知 | 110/109 config-only A/B |
-| **P1-5** | **HC 残余**（combine_norm 等；HC c8 3.24ms：combine_norm 1.25/gate_mix 1.14/silu 0.72） | −0.3–0.8ms c8 | cannop-hc 108→A/B；#22538 rowwise 否/带宽受限 |
-| **P2-1** | **AL/spec 研究**（AL code 3.79–3.90/chat 2.9；K5 最优；K6/K7/MTP two-stage/target lmhead int8 已否；draft_lmhead 0.78 c8） | — | 需新算法思路 |
-| **P2-2** | **长线**：QSA/GDN AscendC 重写、long-vis dense（4.1ms@vis2048）、CJ-4 BREAKABLE_CUDAGRAPH、CJ-2、v0.35 升级、#27093 更多子项（全量 rebase 5/6 冲突→P2） | 大 | 多日/战略 |
-| — | 已否/headroom：M1（事故）、LIv2 短折叠（未修）、retention v2、A4、c1-int8、CJ-5、HC combine #22538、GDN recurrent、K5、CJ-8、up-tune（中性）、lean R8、batch 32768/65536/async off、D1 CANN、W8A8-GDN、GMM T1、K6/K7、#24952 P3、GB34/K1-512/H2/H3b/H3c/S1e、短折叠 3 件套（needle FAIL 版） | — | — |
+| **P0-1** | **v5 host：`run_fullgraph` build/resolve 缓存**（spec.propose 内 graph manager build/resolve/update×2） | **0.90–1.10ms/步（最大单项）**；削半 → C1 +3–5% | cannop-dva/cannop-qsa；108 诊断窗→110；需保持 FULL replay 语义/determinism/GSM50/needle |
+| **P0-2** | **Rejection verify 链融合/减 launch**（`_verify_chunks` 0.88–1.03 → `rejection_sample` 0.56–0.75=6 launch+~12 new_empty；余 0.24） | **~0.5–0.9ms/步**；→ C1 +2–4% | 108 微测→110；determinism identical=True 必过 |
+| **P0-3** | **compute_logits v5**（`lmhead_tp_pad_rows` pad 索引缓存/capacity） | **0.2–0.5ms/步** | lm_head pad/gather/matmul；低风险 |
+| **P0-4** | **AL/spec K4/K5/K6 probe**（config-only `num_speculative_tokens` 5→4/6；成本模型 spec.propose ~2.0ms/步@K5≈0.4ms/draft token；verify 行税 0.0554ms/T-row；K4 净 step 估 c1 −0.45~−0.55/c4 −0.62~−0.72/c8 −0.85~−1.0ms〔−2.8~−3.8%〕） | **C1 +2.5–3%（若 tok_per_step ≥K5×0.99 且 step −2.5–3.5%）** | 108 probe（GSM50 probe 先；GSM/needle/AL 门禁）；K6 step↑ 需被 tok_per_step↑ 覆盖 |
+| **P1-1** | **GDN recurrent 重写**（AscendC 长线；tiling 已最优） | **c8 −0.3–0.6ms（+1.1–2.2%）/c4 −0.2–0.4/c1 −0.1–0.2** | cannop-gdn 长线；UB 紧/多日 |
+| **P1-2** | **HC AscendC cn/gm 换实现**（Triton 已扫尽；AscendC 原型慢于 Triton→headroom） | **−0.3–0.5ms c4/c8（+0.8–1.3%）**；1h gate ≤8µs@48 | cannop-hc；从头写 ROI 未证（2–4h） |
+| **P1-3** | **#27093 子项**（compress 已 KEEP；pack/GBSA prep/HC combine 补 rebase；rows-gate） | 0.2–0.5ms→C4/C8 +1–2%；C1 0 | cannop-qsa；hunk 冲突>1–2h→放弃 |
+| **P1-4** | **pair multi-req USG proto**（REQS=[512×4] rows=2048；变长需 CPU-visible metadata） | TTFT ~1–2% 上限（低优） | proto PASS；cannop-dva |
+| **P2** | **retention v2b**（reload-only 低优）/ **短折叠 device 动态重设计**（only-eager/prefill 或 kernel mask）/ **②d GMM1 TL host-tiling override**（潜在 −0.1~0.3ms，长线）/ **M4 长线** / **AL spec 建模** / **AsyncOutput D2H sync**（非纯 host） | — | 低优先/长线 |
 
-## 4. 口径/纪律
-- **C1 主判 = code-only×8 中位（warm，≥8 轮，code prompt 单流 512 tok）**；bench r1–r8（弃 r1）中位交叉；C4/C8 = 512tok burst warm（c1/c2/c4/c8/c16）；**同窗 warm base 对账**。
-- warm 协议：restart+75s+3×512tok；acc 弃前 2 轮；reload/长请求后 warm≥2–3min；记 decode_time/drafts/AL/tps/prefill_s。
-- **门禁**：C1 不劣化 + c4/c8 正 + GSM50/100 + **needle 131K 必过** + safety + verify + reload + **Dynamo/Traceback/ERROR=0**；负→revert→gate ALL_OK。
-- **Dynamo 纪律**：opaque custom-op Python 内无 traced reader；模块级 env/`__import__("os")` 门控；compile-boundary smoke。
-- **SO 加载纪律**：多 py 用 `spec_from_file_location` 加载不同 SO **不得同名**（或统一同一 SO）。
-- **P1b 重置纪律**：`apply_p1b_v034.py` 每次 boot `_restore()` 重置 qsa.py → #27093 用 boot hook（start.sh P1b 行后自动 `--apply`）+ `--status` 双 patched 校验。
-- **seq_lens 口径**：chunked prefill 下 `seq_lens_cpu` 是 chunk 级 → gate 必须用总长上界（positions/logical_positions/compressed seq_lens host）+ 可见压缩组数 ≤512 + 长 ctx 拒绝。
-- rows-gate 保 C1；bitwise eq=True + NPUGraph replay eq 门禁；108 微基准→E2E 兑现率；108 临时容器 用后清理；单变量/错峰/静默；108 只读；110/109 owner=infra2。
+## 4. 已否/headroom（勿重复；R8–R12）
+- **R12**：CJ-3（含+RG=0）、短折叠（v2 no-op/v3 needle FAIL/capture-frozen）、TP-partial 旧版（SP/SEDP/TP1）、M1、C-only（determinism fail）/A（待重设计）、lean-64、dense fusion（vis≥556 慢）、A4、CJ-5 NO-GO、gather v4 ~0、retention v2b（reload-only）、straggler（不立项）、HC R14（int8 关账/AscendC 慢→headroom/MT-split 不采纳）、R13-E（neutral；hot 未冷兑现）、#27093 全量（P2）、AL K5→K4 旧估（−0.6ms 作废→−0.055–0.06ms） 。
+- **更早**：K1-512/GB34/H2/H3b/H3c/S1e、K5 取消、CJ-8、HC combine #22538、GDN recurrent tiling、gating/routing/unpermute、GMM2 TL、GMM1 TL 常量/L2/UB 预载、batch 32768/65536/async off、D1 CANN、W8A8-GDN、GMM T1、K6/K7、#24952 P3、lean R8、up-tune（中性）、M6 首版 fallback（已修）、H3b/H3c 等。
+
+## 5. 口径/纪律
+- **C1 主判 = code-only×8 中位（warm，≥8 轮，code prompt 单流 512 tok）**；bench r1–r8（弃 r1）中位交叉；C4/C8 = 512tok burst warm；**同窗 warm base 对账**；**A-B-A 反漂移**（TP2 教训）。
+- **门禁**：C1 不劣化 + c4/c8 正 + GSM50/100 + **needle 131K 必过** + safety + verify + reload + Dynamo/Traceback/ERROR=0；负→revert→gate ALL_OK；**determinism identical=True**（host C-only 教训）。
+- **SOP**：measure→health 200 稳定→safety/verify→最后才 restart/revert（SP 乱值=窗口编排干扰教训）；108 诊断窗/临时容器 用后清理；单变量/错峰/静默。
+- **Dynamo/图纪律**：opaque custom-op Python 内无 traced reader；模块级 env/`__import__("os")` 门控；**NPUGraph decode capture 冻结 host Python gate → host gate 不能随 replay 变（device 动态/kernel mask 或 only-eager）**；aiv_probe 同名→统一 superset SO；P1b `_restore()` 重置→boot hook；chunk 级 seq_lens→总长上界。
+- **性能测量纪律**：**GEMV tiling 一律冷测（N distinct 权重）**（R13-E 教训）；**profile 态 wall/host/comm 膨胀 ~3×→用非 profile step 交叉**；**multi-rank export 才可信（comm 36%=skew 伪影）**；同窗 base 必须；108 诊断窗 phase/per-op 探针（[q4-host-phase]/host_op_probe/样本子探针）。
+- 108/110/109 owner=infra2；hidden/trace 数据在 `prof/raw/r12_*/`。

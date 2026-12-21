@@ -107,7 +107,7 @@ def _rg_fake(x: torch.Tensor, w: torch.Tensor, w_pad: torch.Tensor) -> torch.Ten
 def _sm_supported(x, w):
     return (
         x.dtype == torch.bfloat16 and x.dim() == 2 and x.is_contiguous()
-        and 1 <= int(x.size(0)) <= 16 and int(x.size(1)) == _SM_K
+        and 1 <= int(x.size(0)) <= _MT_MAX_ROWS and int(x.size(1)) == _SM_K
         and w is not None and w.dtype == torch.bfloat16 and w.dim() == 2
         and w.is_contiguous() and int(w.shape[0]) == _SM_N and int(w.shape[1]) == _SM_K
     )
@@ -118,9 +118,14 @@ def _sm_impl(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
         return F.linear(x, w)
     if _sm_supported(x, w):
         try:
-            out = torch.empty(int(x.size(0)), _SM_N, dtype=torch.bfloat16, device=x.device)
-            _hc().hc_sm_gemm(x, w, out, 7, 8)
-            _log_once("sm_active", "shared-down active: rows=%d" % int(x.size(0)))
+            rows = int(x.size(0))
+            out = torch.empty(rows, _SM_N, dtype=torch.bfloat16, device=x.device)
+            if rows <= 16:
+                _hc().hc_sm_gemm(x, w, out, 7, 8)
+            else:
+                # [R12] shared-down rows 17-64: catlass M-tile (bit-exact eq max=0; -1.06us@24 / -1.04us@48)
+                _hc().hc_sm_gemm_mt(x, w, out, 7, 32 if rows <= 32 else 48, 0)
+            _log_once("sm_active", "shared-down active: rows=%d" % rows)
             return out
         except Exception as e:  # noqa: BLE001
             _log_once("sm_err", "shared-down catlass failed, fallback F.linear: %s: %s"

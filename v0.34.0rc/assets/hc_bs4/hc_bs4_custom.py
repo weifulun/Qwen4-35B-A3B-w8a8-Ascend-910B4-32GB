@@ -106,8 +106,8 @@ def _mt_supported(x, weight, kind):
         return False
     if kind == "down":
         return k % 1024 == 0 and n % 16 == 0 and n <= 2048
-    # up: MT only up to 32 rows (rows>=33 F.linear is faster on 108 measurements)
-    if rows > 32:
+    # [R12] up: MT48 covers rows 17-48 (108: rows 24 mt48 6.37 < mt32 6.83; rows 48 mt48 7.11 < F.linear 7.71)
+    if rows > 48:
         return False
     return k == 256 and n % 256 == 0
 
@@ -116,7 +116,8 @@ def _pick_mt(rows, kind):
     if rows <= 16:
         return 16
     if kind == "up":
-        return 32
+        # [R12] rows 17-48 -> MT48 kernel (bitwise eq vs F.linear; -0.46us@24 / -0.60us@48)
+        return 48
     if rows <= 32:
         return 32
     if rows <= 50:

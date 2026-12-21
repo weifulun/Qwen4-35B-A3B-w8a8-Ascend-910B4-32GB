@@ -26,7 +26,7 @@ c10::optional<at::Tensor> gdn_gated_norm_forward(
     const uint64_t gap = static_cast<uint64_t>(z.stride(0) - H * kD) * 2ULL;
     if (gap > 0xFFFFFFFFULL) return c10::nullopt;
     int64_t tpT = tokens_per_task;
-    if (tpT <= 0) tpT = 1;
+    if (tpT <= 0) tpT = (T >= 8) ? 2 : 1;  // [r10] auto group tokens (<=20 tasks/1 wave); rows<=8 path already exists
     if (tpT > 2) tpT = 2;
     if (tpT * H > 8) tpT = 1;
     const int64_t tasks = (T + tpT - 1) / tpT;

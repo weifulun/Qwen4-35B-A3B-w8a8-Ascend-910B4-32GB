@@ -724,6 +724,17 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **下一步**：108 停 qwen4 给 EP8 8 卡 mega micro（~15min；`d18e642d`；端口 30000–30399/MASTER 29771）→ 恢复 base+gate → v7（`8e55d3b3` win50 边际；旧 `f62a7e38`/`0daa34e7` 弃用）→ A4 v6（`0d372665`）→ cn3c+gm2（`17233511`）→ GDN → G1；A1 gating micro（`9c93b5aa`）插空；110/109 新 base 不动。
 - **记录更正**：MegaMoe EP2 micro 无代表性（910B4 8 卡 full-mesh；EP2≠EP8）→ 判否撤销、待 EP8 重测（commit `b277b51`）→ **EP8 8 卡重测完成仍否/归档（`d18e642d`；T6 267.0/T24 289.8/T48 321.0µs/call vs routed 93/163 → 2.9×/2.0×；net +9.0/+9.7ms/步；op fixed≈258µs/call）**；M4' 条由「判负归档」更正为「v1 判负→v2 判正 KEEP」。
 
+
+## 3.20 第十二轮（Round-13；长线攻坚中）—— 第四个 KEEP：G-A（GDN followers 复用）+ TTFT 收益；三机终态（gate `gate_r13_GA_1109.txt` 292 行 FAIL 0）
+
+- **G-A = Round-13 第四个 KEEP（三机）**：**GDN leader/follower metadata reuse**（`_partition_gdn_groups` 误伤：QSA `AscendQSAMetadataBuilder.prepare_step_metadata` 可调用 → GDN followers 恒禁用 → 3 个 GDN 组各 build；修：仅 GDN builder 的 prepare_step_metadata 才禁 reuse → 1 build + 2 update_block_table）。
+  * **资产**：`patches/apply_q4_gdn_meta_reuse_guard.py`（**`28c4a883`**；guard `isinstance(AscendGDNAttentionMetadataBuilder)&callable(prepare_step_metadata)`；+followers 一次性 log）；`assets/r13_ga/mamba_hybrid.py`（`ceb0f867`→**`850e4ce4`**）；revert 回 `ceb0f867`。
+  * **三机终态（starts 不变）**：**108 `da2a9e90` / 110 `557d76a6` / 109 `310fef5a`**；**三机 mamba_hybrid `850e4ce4`** + td `30240e3c`/se `a1bb6d7e`/m4 `2531486a`/model_state `41ef7e4f`/default `389007cf`/cu `cbbacea8`/mr `4c43a390`/li `7c98a41b`；env `Q4_LMHEAD_GRAPH=1`+`Q4_M4_FUSED_GATHER=1`；quiet QCV=1；**gate `gate_r13_GA_1109.txt`（292 行 FAIL 0）**；GSM50 48/48（110/109）·108 49/50。
+  * **数据（v8d2 G-A parse；108）**：GDN **0.47–0.54ms（−0.65–0.70）**；mcs 0.20–0.27；lk 0.06；ubt 0.13 + GDNB.ubt 0.08；part_fol=2；cnt 150→50；mBam 3.58–4.13（−0.6–0.9）；probe c1 15.27（−0.5~−0.6 vs base 15.80–15.87）/c4 21.56（−0.3）/c8 26.04（−0.3–0.4）；GSM100 重测 100/100 & 96/100（首窗 94 为 flaky；q24/q37 不复现；12/19/72 base 固有）→ 无 correctness evidence。
+  * **TTFT A/B（`hoist_ttft_probe.py` 5 rounds 同窗）**：arm 44 warm 140.6 / 44 cold 139.34 / 1816 cold 373.71（mean 410.99）；base 156.05/154.12/361.97（mean 412.05）→ **TTFT44 −15.4/−14.8ms 显著；1816 cold mean 持平（噪声）**（#25183 同源：短/中 TTFT 显著、长 1816 持平）。
+- **#25183 复测口径**：旧 `apply_upstream_25183_gdn_metadata_reuse.py`（v1）不适用/被 G-A 取代，不重放；G-A TTFT A/B 58/59 已测（TTFT44 显著）。
+- **下一步**：PLE v3（`7c088273`→short_conv_attn `c0cb0345`；mock `93db0488`）108 首测窗 `108_PLEv3.log` → v8c-fix `58bc6bc9` → A v2 `968aa44c` → v6 → cn3c+gm2 → GDN → A1 gating → G1；110/109 不动。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

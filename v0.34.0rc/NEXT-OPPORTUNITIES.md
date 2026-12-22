@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B（W8A8）后续优化机会点（2026-12-22 Round-13 更新）
 
-> 当前终态（Round-13 三 KEEP：A1-graph v3 + R13-E v3 + M4' v2b + quiet logs；三机同步）：**110 = start `557d76a6`** / **109 = start `310fef5a`** / **108 = start `da2a9e90`**；三机 td `30240e3c`/se `a1bb6d7e`/m4 `2531486a`/model_state `41ef7e4f`/default `389007cf`/cu `cbbacea8`/mr `4c43a390`/li `7c98a41b`；env `Q4_LMHEAD_GRAPH=1`+`Q4_M4_FUSED_GATHER=1`；quiet QCV=1；model.env 不变；**gate `gate_r13_m4v2_1512.txt`（290 行 FAIL 0 三段 ALL_OK）**。
+> 当前终态（Round-13 四 KEEP：A1-graph v3 + R13-E v3 + M4' v2b + G-A + quiet logs；三机同步）：**110 = start `557d76a6`** / **109 = start `310fef5a`** / **108 = start `da2a9e90`**；三机 **mamba_hybrid `850e4ce4`（G-A）** / td `30240e3c`/se `a1bb6d7e`/m4 `2531486a`/model_state `41ef7e4f`/default `389007cf`/cu `cbbacea8`/mr `4c43a390`/li `7c98a41b`；env `Q4_LMHEAD_GRAPH=1`+`Q4_M4_FUSED_GATHER=1`；quiet QCV=1；model.env 不变；**gate `gate_r13_GA_1109.txt`（292 行 FAIL 0）**。
 > 容量：110 KV 5,639,008/7502 + CPU tier **4,730/3,620,266（384GiB；pinned 48 GiB/rank）→ 总 9,259,274（8.83×@1M）**；109 KV 5,639,008/7502 + CPU 2,413,255（总 8,052,263）。
 > 吞吐：**C1 code-only×8：110 TP2 med [221.5,222.5,222.0]（+0.6% vs base）/ 109 ~230（bench 234.8 pair）**；**c4/c8：110 TP2 conc 632.9/1051.2（+2.4%/+4.3%）、compress probe 22.30/26.38；109 pair 618.45/1043.35、compress 21.90/26.36**；#27093 TTFT 8K 0.8885s（−15%）；pair TTFT 2K −21%。
 > 详情见 README.md §3.10–§3.16、`prof/ROUND12_REPORT_AL_DRAFT.md`、`prof/ROUND12_TRACE.md`、`prof/ROUND12_CANDIDATES.md`、`prof/ROUND12_CODE_ASSETS.md`、`gdnqsa/ROUND12_NEGATIVE_REVISIT.md`。
@@ -8,6 +8,7 @@
 ## 1. Round-11 / Round-12 已完结
 - **Round-11（吞吐）KEEP**：#27093（qsa_rmsnorm_mrope；TTFT 8K −15%）、M6（c4/c8 decode −0.23/−0.29ms）、M5（MoE GMM1-TL；c4 624/c8 1015）、up-tune 中性。
 - **Round-12（夜间/复审）KEEP**：**TP2**（#25143 gate_add 适配版；复审翻案：110 A-B-A Δ c1 −0.12/c4 −0.52/c8 −0.39ms；conc c4 +2.4%/c8 +4.3%；三机）；**compress MIN_ROWS=24**（三机；probe c4 −0.56~−0.67/c8 −0.32~−0.42ms）；**pair**（TTFT 2K −21%；109 sync bench +2.7%）；**HC R12**（c8 +2.4–2.6%）。
+- **Round-13（长线；进行中）第四 KEEP**：**G-A**（GDN leader/follower metadata reuse；apply `28c4a883`；mamba_hybrid `850e4ce4`；GDN 0.47–0.54ms −0.65–0.70；part_fol=2/cnt 150→50；GSM100 100/100&96/100；TTFT44 −15.4/−14.8ms 显著；gate `gate_r13_GA_1109.txt` FAIL 0）。
 - **Round-13（长线；进行中）第三 KEEP**：**M4' v2b**（MoE unperm+gate_add 融合 gather；apply `aece5161`；probe c4 −0.59/c8 −0.26/c1 −0.12；fused trace 确证 `_q4_m4_unperm_gate_kernel` 44–45/步、`MoeTokenUnpermute` 消失；v1 判负→v2 判正 KEEP 三机）。
 - **Round-13（长线；进行中）第二 KEEP**：**R13-E v3**（short-fold 双桶图 D1；apply `ff4cbb1b`；engaged rows=48/24/6×24；108 c1 −0.13~−0.15ms/code-only +1.2%；110 c1 −0.11/code-only +1.2%；109 c1 −0.54/c4 −0.22/c8 −0.46；KEEP 三机）；**M4' 三合一判负归档**。
 - **Round-13（长线；进行中）首 KEEP**：**A1-graph v3**（lm_head compute_logits 入 ACLGraph，仅 rows=6 图；apply `fd8d8506`；108 c1 −0.77~−0.80ms/code-only +3–4%；110 c1 −0.53ms/code-only +5–8%；109 c1 ≈；c4/c8 中性；三机 GSM50 48–50/50、GSM100 97–99/100、needle/safety/verify/KV ✓）。

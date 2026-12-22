@@ -735,6 +735,16 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **#25183 复测口径**：旧 `apply_upstream_25183_gdn_metadata_reuse.py`（v1）不适用/被 G-A 取代，不重放；G-A TTFT A/B 58/59 已测（TTFT44 显著）。
 - **下一步**：PLE v3（`7c088273`→short_conv_attn `c0cb0345`；mock `93db0488`）108 首测窗 `108_PLEv3.log` → v8c-fix `58bc6bc9` → A v2 `968aa44c` → v6 → cn3c+gm2 → GDN → A1 gating → G1；110/109 不动。
 
+
+## 3.21 第十二轮（Round-13；长线攻坚中）—— 第五个 KEEP：PLE v3（PLE fast build ①+②+share-align）；三机终态 v4（gate `gate_r13_PLEv3_1919.txt` 293 行 FAIL 0）
+
+- **PLE v3 = Round-13 第五个 KEEP（三机）**：`PleShortConvAttentionMetadataBuilder.build` 快路——① 跳 `async_tensor_h2d(spec_sequence_masks_cpu)` + FULL-graph `spec_sequence_masks` copy/fill → 共享 device placeholder（非 None）；② `fill_(int(num_spec_decode_tokens))`（替代 0-dim device 标量）；③ `mamba_aligned_state_indices` 属性 → `mamba_hybrid.aligned_builders`（hasattr）自动纳入 PLE → 与 GDN 共享 aligned col0（P-PLE-align）。
+  * **资产**：`patches/apply_q4_ple_fast_build.py`（**`7c088273`**；env `Q4_PLE_FAST_BUILD=1` 默认 / 0 回退；`Q4_PLE_SHARE_ALIGN` 1 默认 / 0 回退）；`assets/r13_ple/short_conv_attn.py`（`ef532ce2`→**`c0cb0345`**）；mock `93db0488`。
+  * **新终态（v4）**：starts 不变 **108 `da2a9e90` / 110 `557d76a6` / 109 `310fef5a`**；三机 **mamba_hybrid `850e4ce4`（G-A）+ short_conv_attn `c0cb0345`（PLE v3）** + td `30240e3c`/se `a1bb6d7e`/m4 `2531486a`/model_state `41ef7e4f`/default `389007cf`/cu `cbbacea8`/mr `4c43a390`/li `7c98a41b`；gate **`gate_r13_PLEv3_1919.txt`（293 行 FAIL 0）**。
+  * **数据**：108 首测 GSM50 49/50、needle PASS；**probe×2 c1 15.05/15.10（vs G-A 15.27–15.42 → −0.2~−0.35）、c4 21.41/21.23、c8 25.84/25.63（−0.3~−0.8）、r7 15.03**；GSM100 98/100；safety 8/8；verify ALL_OK；KV ✓；110/109 sync apply verify ALL_OK/GSM50 49/49。
+- **说明**：ple ①+② 与 P-PLE-align（③）合并为 v3 单 apply；`Q4_PLE_SHARE_ALIGN=0`/`Q4_PLE_FAST_BUILD=0` 可单变量回退；col0 等价→eq 门禁已过（GSM100/needle/verify）。
+- **下一步**：v8c-fix `58bc6bc9` → A v2 `968aa44c` → v6 `0ca4f708` → cn3c+gm2 → GDN 连续窗（B 重写 proto1k→1f→1h→1b→1e→acc→timing）→ A1 gating → G1；110/109 不动。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

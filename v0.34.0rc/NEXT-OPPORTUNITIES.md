@@ -34,7 +34,7 @@
 | **P2** | **retention v2b**（reload-only 低优）/ **短折叠 device 动态重设计**（only-eager/prefill 或 kernel mask）/ **②d GMM1 TL host-tiling override**（潜在 −0.1~0.3ms，长线）/ **M4 长线** / **AL spec 建模** / **AsyncOutput D2H sync**（非纯 host） | — | 低优先/长线 |
 
 ## 4. 已否/headroom（勿重复；R8–R12）
-- **MegaMoe（C4-0）**：**EP2 micro 无代表性（910B4 8 卡 full-mesh；EP2≠EP8）→ 判否撤销 → 待 EP8 micro（8 卡整机窗：8×local32=256 experts/topk8/hidden2048/inter512/W8A8/rows 6/24/48；同窗对照 routed 93/163µs/call）**。
+- **MegaMoe（C4-0）**：EP2 micro 无代表性（910B4 8 卡 full-mesh；EP2≠EP8）→ 判否撤销、待 EP8 重测 → **EP8 8 卡重测完成仍否/归档**（`d18e642d`；graph T6 267.0/T24 289.8/T48 321.0µs/call vs routed 93/163 → 慢 2.9×/2.0×；mega c1 11.86/c8 14.25ms/步 vs 被替代 2.83/4.55 → net +9.0/+9.7ms/步更差；根因 op fixed≈258µs/call）。
 - **R12**：batch-sharded sampling（首测未兑现；无 pynccl→HCCL all_to_all 抵消；c1 无分摊）、pack（micro 归档）、CJ-3（含+RG=0）、短折叠（v2 no-op/v3 needle FAIL/capture-frozen）、TP-partial 旧版（SP/SEDP/TP1）、M1、C-only（determinism fail）/A（待重设计）、lean-64、dense fusion（vis≥556 慢）、A4、CJ-5 NO-GO、gather v4 ~0、retention v2b（reload-only）、straggler（不立项）、HC R14（int8 关账/AscendC 慢→headroom/MT-split 不采纳）、R13-E（neutral；hot 未冷兑现）、#27093 全量（P2）、AL K5→K4 旧估（−0.6ms 作废→−0.055–0.06ms） 。
 - **更早**：K1-512/GB34/H2/H3b/H3c/S1e、K5 取消、CJ-8、HC combine #22538、GDN recurrent tiling、gating/routing/unpermute、GMM2 TL、GMM1 TL 常量/L2/UB 预载、batch 32768/65536/async off、D1 CANN、W8A8-GDN、GMM T1、K6/K7、#24952 P3、lean R8、up-tune（中性）、M6 首版 fallback（已修）、H3b/H3c 等。
 

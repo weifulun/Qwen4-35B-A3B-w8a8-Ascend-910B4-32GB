@@ -684,6 +684,19 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **教训**：A-B-A 反漂移是翻案标准（TP2）；SP 乱值=窗口编排 restart/stop 干扰（非 hook/图崩溃）；NPUGraph decode capture 冻结 host Python gate；GEMV tiling 一律冷测；comm 36%=skew；多 rank export 才可信；profile 3× 膨胀；同窗 base 必须；host 归因压到 phase/per-op；`_build_drafter_attn_metadata` 前版高估；Dynamo 侧信道；aiv_probe 同名；P1b 重置→boot hook。
 - **gate 三机 ALL_OK**；**gate 终核 0632：110/109/108 三段完整 FAIL 0 全 ALL_OK（权威终核；0608/0624 作废；三机 runner `6da751ef`；110/108 qsa `ed2f2fbc`/plugin `eaba210b`；109 qsa `4572ae8f`/plugin `22717175`；DVA so `f22e3ed9`/hc_bs4_ops `195077d2`/hc_bs4_custom `650e29d3`/hc.py `47aadee9`/hyper `b2df6f69`/hw `a993031f` 全核 ✓）**；108/110/109 owner=infra2。
 
+
+## 3.17 第十二轮（Round-13；长线攻坚中）—— 首 KEEP：A1-graph v3（lm_head compute_logits 入 ACLGraph，仅 rows=6〔c1〕图；三机同步）
+
+- **改进点**：长线收益攻坚——目标 C1 250 / C4·C8 +20%；投入难点/耗时点（host 采样路径、GDN/HC 重写、MoE 深水、short-fold device 动态）；无预算上限/不设窗上限（多日亦可）。
+- **A1-graph v3 = Round-13 首个 KEEP（三机）**：**lm_head `compute_logits` 入 ACLGraph**——仅 rows=6（c1）单桶图 + 启动期预捕（pre-captured rows=6 ×8）+ 运行期不 capture + 失败缓存；c4/c8（rows≠6，含 conc c1 2req=12 / prefill 1–7 / c4-c8 12..48）→ eager fallback（回 base 零开销）。
+  * **资产**：`patches/apply_q4_lmhead_graph_v3.py`（**`fd8d8506`**；`default.py` `b14110bf`→**`389007cf`** + start 加 `export Q4_LMHEAD_GRAPH=1`；mock `1cb89c36`）；`assets/a1_lmhead_graph/{default.py 389007cf, lmhead_graph_mock_v3_108.py 1cb89c36, start_env.sh}`。
+  * **新三机终态**：**110 `e4440406`**（`Q4_LMHEAD_GRAPH=1`）/ **109 `4edd8009`** / **108 `4e43a60c`**；三机 default.py `389007cf`；model.env 不变（`d2c5f174`/`f03f3e74`/`933adf16`）；**gate `gate_r13_a1graph_v3_1109.txt`（272 行 FAIL 0 三段 ALL_OK）**；runner `6da751ef`。
+  * **数据**：**108** probe c1 15.91/15.94（base 16.71 → **−0.77~−0.80ms**）/r7 15.80·15.87/code-only 224.7·227.4（**+3–4%**）/c4·c8 中性；**110** probe c1 15.84（base 16.37 → **−0.53ms**）/r7 15.71·15.75/code-only 224.2·238.6（**+5–8%**）/c4 22.34·c8 26.36（噪声）；**109** probe c1 15.92（base 15.82 ≈）/r7 15.75·15.79/c4 21.84/c8 26.40；三机 GSM50 48–50/50、GSM100 97–99/100、needle PASS、safety 8/8、verify ALL_OK、KV 5,639,008/7502、pre-captured ×8、errors 0、soak 稳。
+  * **根因教训（v1/v2→v3）**：v1/v2 运行期 capture 新桶（10 桶 > MAX_BUCKETS=8）→ thrash 重捕×7–8 → ExpandableSegment OOM×8 + capture 期 device sync EI1016×16 → FALLBACK err；**v3 仅 rows=6 单桶预捕+运行期不 capture → 消除**。
+- **Round-13 候选（进行中；详见 `prof/ROUND13_CANDIDATES.md`/`ROUND13_LONGLINE_PLAN.md`/`ROUND13_REPORT.md`）**：A host 路径（A1-graph v3 KEEP；A4-wrapper〔wait_stream/current_stream 110µs×2 缓存或去；torch.full 缓存；contexts 精简；desc 缓存；v6 探针〕、A3-launch、A2 W8A16、A-v2 低优）；E 短折叠 D1 双桶图（v1 bucket=1 未生效判负待修；v2 `01e5d9af` 待 108）；M4' 三合一（apply `47072331` 待 108 首测）；MegaMoe（C4-0；2 卡 micro `1e79fb76`）; B GDN recurrent RS=32 重写（`GDN_RECURR_REWRITE_PLAN_R13.md afb0a6c0`）；D HC cn3/gm v3；G1 distributed greedy verify（staged `842191ee`/`5b885dba`；备份）；G-cheap 关闭；exec-probe v7 `f62a7e38`；AL K4/K5/K6 判负（K5 保留）。
+- **已否/关闭（R13）**：batch-sharded sampling（首测未兑现）、pack（micro 归档）、AL K4/K6、G-cheap（A/B/next-token 全关）、CJ-5 real-shape NO-GO 实证、HC R14 int8/AIV cn2 FAIL→② 关闭、CJ-3、短折叠 v3 capture-frozen 等（R12 已关档不重开）。
+- **缺口（A1-graph v3 后）**：C1 110 ~224–231（probe 15.84）、109 ~230（probe 15.92）→ 250；c4 110 632.9/109 618→676/705；c8 110 1051/109 1043→1125/1163；**主攻 A 其余（A4-wrapper/A3/A2/A5）+ E + B/C/D + G1**。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B（W8A8）后续优化机会点（2026-12-22 Round-13 更新）
 
-> 当前终态（Round-12 夜）：**110 = start `896cee61`**（TP2+compress+pair+HC R12+M5+M6+#27093+up-tune）；**109 = start `aa9e0ecd`**（TP2+pair+compress+HC R12+M5+M6+#27093；plugin `22717175`/gbsa `6bd7d955`；qsa `4572ae8f`/hw `a993031f`）；**108 = start `e68ed359`**（110 栈 clone；plugin `6da751ef`）；**三机 gate ALL_OK**。
+> 当前终态（Round-13 首 KEEP：A1-graph v3；三机同步）：**110 = start `e4440406`**（`Q4_LMHEAD_GRAPH=1`）/ **109 = start `4edd8009`** / **108 = start `4e43a60c`**；三机 default.py `389007cf`；栈=Round-12 终态（TP2+compress+pair+HC R12+M5+M6+#27093+up-tune）+ A1-graph v3；model.env 不变；**gate `gate_r13_a1graph_v3_1109.txt` FAIL 0 三段 ALL_OK**。
 > 容量：110 KV 5,639,008/7502 + CPU tier **4,730/3,620,266（384GiB；pinned 48 GiB/rank）→ 总 9,259,274（8.83×@1M）**；109 KV 5,639,008/7502 + CPU 2,413,255（总 8,052,263）。
 > 吞吐：**C1 code-only×8：110 TP2 med [221.5,222.5,222.0]（+0.6% vs base）/ 109 ~230（bench 234.8 pair）**；**c4/c8：110 TP2 conc 632.9/1051.2（+2.4%/+4.3%）、compress probe 22.30/26.38；109 pair 618.45/1043.35、compress 21.90/26.36**；#27093 TTFT 8K 0.8885s（−15%）；pair TTFT 2K −21%。
 > 详情见 README.md §3.10–§3.16、`prof/ROUND12_REPORT_AL_DRAFT.md`、`prof/ROUND12_TRACE.md`、`prof/ROUND12_CANDIDATES.md`、`prof/ROUND12_CODE_ASSETS.md`、`gdnqsa/ROUND12_NEGATIVE_REVISIT.md`。
@@ -8,6 +8,7 @@
 ## 1. Round-11 / Round-12 已完结
 - **Round-11（吞吐）KEEP**：#27093（qsa_rmsnorm_mrope；TTFT 8K −15%）、M6（c4/c8 decode −0.23/−0.29ms）、M5（MoE GMM1-TL；c4 624/c8 1015）、up-tune 中性。
 - **Round-12（夜间/复审）KEEP**：**TP2**（#25143 gate_add 适配版；复审翻案：110 A-B-A Δ c1 −0.12/c4 −0.52/c8 −0.39ms；conc c4 +2.4%/c8 +4.3%；三机）；**compress MIN_ROWS=24**（三机；probe c4 −0.56~−0.67/c8 −0.32~−0.42ms）；**pair**（TTFT 2K −21%；109 sync bench +2.7%）；**HC R12**（c8 +2.4–2.6%）。
+- **Round-13（长线；进行中）首 KEEP**：**A1-graph v3**（lm_head compute_logits 入 ACLGraph，仅 rows=6 图；apply `fd8d8506`；108 c1 −0.77~−0.80ms/code-only +3–4%；110 c1 −0.53ms/code-only +5–8%；109 c1 ≈；c4/c8 中性；三机 GSM50 48–50/50、GSM100 97–99/100、needle/safety/verify/KV ✓）。
 - **Round-12 判负/归档**：CJ-3（c4 −11%/c8 −11%；+RG=0 否）、短折叠（capture-frozen→归档/device 动态）、TP-partial 旧版（SP/SEDP/TP1）、M1、C-only/A、lean-64、dense fusion（vis≥556 慢）、A4、CJ-5 NO-GO、gather v4 ~0、retention v2b（reload-only）、straggler 不立项、HC R14（int8 关账/AscendC 慢于 Triton→headroom/MT-split 不采纳）、R13-E neutral（hot 未冷兑现；GEMV 冷测）、#27093 全量 P2。
 - **更早**：CJ-5、HC combine #22538、GDN recurrent tiling 最优、K5 取消、CJ-8、S4a/S4b 不排；R8/R9/R10 否证见 §3.10–§3.15。
 

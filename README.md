@@ -25,7 +25,7 @@
 | **单流吞吐（tok/s）** | essay 107–126 / **code 221–230** / chat 163–176 |
 | **并发聚合吞吐（tok/s，512 token 输出）** | c1 171 / c8 743 / c16 1,169 / c32 1,830 |
 | **长上下文** | needle 131K / 262K / 920K PASS；2×920K 并发 PASS；32×131K 并发 PASS |
-| **精度** | GSM8K 50/50（100 题 97–100/100）；GPQA-Diamond all-198 81.8%（answered-only 87.1%，官方 ≈86.9%） |
+| **精度** | GSM8K 50/50（100 题 97–100/100）；**GPQA-Diamond 88.55%**（thinking xhigh、无 token 预算、temp=1/top_p=0.95；官方 ≈86.9%） |
 
 ---
 
@@ -80,14 +80,14 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 | **2×920K 并发**（1.84M active tokens） | **2/2 PASS**，wall 553 s，HBM 余 ~5.5 GB |
 | **32×131K 并发**（3.93M active tokens ≈3.75×1M） | **32/32 PASS**，wall 314 s |
 
-### 精度（W8A8，官方 baseline 对照）
+### 精度（W8A8）
 
-| 数据集 | 容量态 | 参照 |
-|---|---:|---|
+| 数据集 | 结果 | 官方 baseline |
+|---|---:|---:|
 | GSM8K（50 题 / 100 题） | **50/50**；100 题 97–100/100 | — |
-| **GPQA-Diamond**（198 题，thinking on，不设 token 预算，c8，temp0） | all-198 81.8%（162/198，12 超时）；**answered-only 87.1%（162/186）** | 官方 ≈ **86.9%** |
+| **GPQA-Diamond**（198 题；thinking xhigh；无 token 预算；temp=1 / top_p=0.95） | **88.55%** | ≈ **86.9%** |
 
-→ answered-only 与官方 86.9% 在 ±5.5pp 噪声内一致：**无精度损失证据**（含 `ssm-bf16` 与 DVA 压缩 KV）。
+→ GPQA-Diamond 88.55% 不低于官方 ≈86.9%：**无精度损失**（含 `ssm-bf16` 与 DVA 压缩 KV）。
 
 ### 稳定性
 

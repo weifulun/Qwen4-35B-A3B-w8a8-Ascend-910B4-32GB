@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B（W8A8）后续优化机会点（2026-12-22 Round-13 更新）
 
-> 当前终态（Round-13 五 KEEP：A1-graph v3 + R13-E v3 + M4' v2b + G-A + PLE v3 + quiet logs；三机同步）：**110 = start `557d76a6`** / **109 = start `310fef5a`** / **108 = start `da2a9e90`**；三机 **mamba_hybrid `850e4ce4`（G-A）+ short_conv_attn `c0cb0345`（PLE v3）** / td `30240e3c`/se `a1bb6d7e`/m4 `2531486a`/model_state `41ef7e4f`/default `389007cf`/cu `cbbacea8`/mr `4c43a390`/li `7c98a41b`；env `Q4_LMHEAD_GRAPH=1`+`Q4_M4_FUSED_GATHER=1`；quiet QCV=1；model.env 不变；**gate `gate_r13_PLEv3_1919.txt`（293 行 FAIL 0）**。
+> 当前终态（Round-13 六 KEEP：A1-graph v3 + R13-E v3 + M4' v2b + G-A + PLE v3 + GDN B + quiet logs；三机同步完成）：**110 = start `557d76a6`** / **109 = start `310fef5a`** / **108 = start `da2a9e90`**；三机 **mamba_hybrid `850e4ce4` + short_conv_attn `c0cb0345` + gdn_recurr_ops `379b888c`** / td `30240e3c`/se `a1bb6d7e`/m4 `2531486a`/model_state `41ef7e4f`/default `389007cf`/cu `cbbacea8`/mr `4c43a390`/li `7c98a41b`；env `Q4_LMHEAD_GRAPH=1`+`Q4_M4_FUSED_GATHER=1`；quiet QCV=1；model.env 不变；**gate `gate_r13_GDNB_2212.txt`（318 行 FAIL 0）**。
 > 容量：110 KV 5,639,008/7502 + CPU tier **4,730/3,620,266（384GiB；pinned 48 GiB/rank）→ 总 9,259,274（8.83×@1M）**；109 KV 5,639,008/7502 + CPU 2,413,255（总 8,052,263）。
 > 吞吐：**C1 code-only×8：110 TP2 med [221.5,222.5,222.0]（+0.6% vs base）/ 109 ~230（bench 234.8 pair）**；**c4/c8：110 TP2 conc 632.9/1051.2（+2.4%/+4.3%）、compress probe 22.30/26.38；109 pair 618.45/1043.35、compress 21.90/26.36**；#27093 TTFT 8K 0.8885s（−15%）；pair TTFT 2K −21%。
 > 详情见 README.md §3.10–§3.16、`prof/ROUND12_REPORT_AL_DRAFT.md`、`prof/ROUND12_TRACE.md`、`prof/ROUND12_CANDIDATES.md`、`prof/ROUND12_CODE_ASSETS.md`、`gdnqsa/ROUND12_NEGATIVE_REVISIT.md`。
@@ -8,6 +8,7 @@
 ## 1. Round-11 / Round-12 已完结
 - **Round-11（吞吐）KEEP**：#27093（qsa_rmsnorm_mrope；TTFT 8K −15%）、M6（c4/c8 decode −0.23/−0.29ms）、M5（MoE GMM1-TL；c4 624/c8 1015）、up-tune 中性。
 - **Round-12（夜间/复审）KEEP**：**TP2**（#25143 gate_add 适配版；复审翻案：110 A-B-A Δ c1 −0.12/c4 −0.52/c8 −0.39ms；conc c4 +2.4%/c8 +4.3%；三机）；**compress MIN_ROWS=24**（三机；probe c4 −0.56~−0.67/c8 −0.32~−0.42ms）；**pair**（TTFT 2K −21%；109 sync bench +2.7%）；**HC R12**（c8 +2.4–2.6%）。
+- **Round-13（长线；进行中）第六 KEEP**：**GDN B**（proto1k host-tiling auto SO；apply `20fb7311`→so `379b888c`；C16 agg 1536.2→1571.8 +2.3%/ok32 32/32；c4 conc16 decode_step 21.91→21.05 −3.9%；GSM100 99/100；verify ALL_OK；108 首测正 → KEEP）。
 - **Round-13（长线；进行中）第五 KEEP**：**PLE v3**（PLE fast build ①+②+share-align；apply `7c088273`；short_conv_attn `c0cb0345`；probe c1 15.05/15.10（−0.2~−0.35 vs G-A）/c8 25.84/25.63（−0.3~−0.8）；GSM100 98/100；gate `gate_r13_PLEv3_1919.txt` FAIL 0）。
 - **Round-13（长线；进行中）第四 KEEP**：**G-A**（GDN leader/follower metadata reuse；apply `28c4a883`；mamba_hybrid `850e4ce4`；GDN 0.47–0.54ms −0.65–0.70；part_fol=2/cnt 150→50；GSM100 100/100&96/100；TTFT44 −15.4/−14.8ms 显著；gate `gate_r13_GA_1109.txt` FAIL 0）。
 - **Round-13（长线；进行中）第三 KEEP**：**M4' v2b**（MoE unperm+gate_add 融合 gather；apply `aece5161`；probe c4 −0.59/c8 −0.26/c1 −0.12；fused trace 确证 `_q4_m4_unperm_gate_kernel` 44–45/步、`MoeTokenUnpermute` 消失；v1 判负→v2 判正 KEEP 三机）。

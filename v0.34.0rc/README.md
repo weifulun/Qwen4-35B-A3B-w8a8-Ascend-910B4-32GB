@@ -748,6 +748,17 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 
 - **C16 门禁（自 2026-12-22 起，即刻生效）**：每臂必记 `aggregate_tps` / `per_req_tps` / `AL` / `decode_step` / `prefill_s`；判定 **C16 不退化 vs 同窗 base（−1–2% 内）**；gate 文件/gate_check 含 C16 校验行；后续所有 KEEP 的 README §3.x「数据/门禁」须含 C16 数字（三机 KEEP 终态 C16 数字由 infra2 补跑入档）。
 
+
+## 3.22 第十二轮（Round-13；长线攻坚中）—— 第六个 KEEP：GDN B（proto1k host-tiling auto SO）；三机终态 v5（gate `gate_r13_GDNB_2212.txt` 318 行 FAIL 0）
+
+- **GDN B = Round-13 第六个 KEEP（lead 裁；108 首测正 → 110/109 sync + 三机 gate）**：**GDN recurrent 重写 proto1k + launch auto**——`protoB` = proto1k kernel（RS64+kWin7+全 PIPE_V barrier 去+prep 19 barrier 去+snapshot 提前+R64 token 流水；`gdn_recurr_kernels.cpp` sha `cb25ff59`）+ `gdn_recurr_launch.cpp`（sha `828c4b57`）`avgL>1` auto：headTasks ≤8→chunks=4（c1 不变）/ ≤20→chunks=2（c4）/ ≤40→chunks=1（c8）/ >40→chunks=2（c16/c32；avgL≤1 plain decode 原 fallback 不变）。
+  * **资产**：`patches/apply_q4_gdn_recurr_protoB.py`（**`20fb7311`**；base so `70d0a76f`→**`379b888c`**；revert → `70d0a76f`）；`assets/r13_gdnb/gdn_recurr_ops_protoB.so`（**`379b888c`**）；`assets/r13_gdnb/gdn_recurr_launch.cpp`（`828c4b57`）+ `gdn_recurr_kernels.cpp`（`cb25ff59`）。
+  * **108 首测（service；base↔arm 同窗；`cannop-gdn/r13/GDN_RECURR_REWRITE_M1_RESULTS_R13.md` §6）**：apply/verify ALL_OK/errors 0/KV 5,639,008·7502/CPU 3,620,266 不变；**C16 五项：agg 1536.2→1571.8（+2.3%）/ per_req 96.0→98.2（+2.3%）/ AL 3.905→3.841（−1.6% 噪声）/ decode_step 34.15→34.25（+0.3% 噪声）/ prefill 8.270→4.303（波动）→ C16 不退化 ✓；ok32=32/32 ✓**；**c4 conc16 decode_step 21.91→21.05（−0.86ms，−3.9%）**/agg 595.0→628.5（+5.6%）；c1 不劣化（conc16 +0.6% 噪声）；c8 中性（−0.6% 噪声）；**GSM50 49/50（q39 固有）；GSM100 99/100（仅 q72 base 固有）；needle PASS；safety 8/8·16/16·32/32·4/4·8/8；verify ALL_OK**。
+  * **micro 验证**：acc ALL_BIT_EXACT=1（auto 生效：T48→ch1/T192→ch2 eq）；c16/c32 代理 T96 auto 51.58（−1.3%）/ T192 auto 85.44（−11.5%）；T6_B1 12.34 中性 / T24_B4 19.34（−9%）/ T48 29.56 beats fallback。
+  * **三机终态 v5（三机 sync 完成）**：starts 108 `da2a9e90` / 110 `557d76a6` / 109 `310fef5a`；三机 so **`379b888c`**（mamba_hybrid `850e4ce4`、short_conv_attn `c0cb0345`）；**gate `gate_r13_GDNB_2212.txt`（318 行 FAIL 0）**；gate 新增 PLESC + GDNRSO 校验。
+- **说明**：C16 门禁（自 2026-12-22 起）已纳入本 KEEP（agg/per_req/AL/decode_step/prefill_s + ok32；C16 不退化 vs 同窗 base）；#25183/GDN host metadata 相关结论见 §3.20。
+- **下一步**：cn3e/gm4（hc）→ A1b+A2+ot_gating_v2（moeopt）→ G1 → A4-merge/draft。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

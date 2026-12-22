@@ -46,5 +46,6 @@
 - **SOP**：measure→health 200 稳定→safety/verify→最后才 restart/revert（SP 乱值=窗口编排干扰教训）；108 诊断窗/临时容器 用后清理；单变量/错峰/静默。
 - **Dynamo/图纪律**：opaque custom-op Python 内无 traced reader；模块级 env/`__import__("os")` 门控；**NPUGraph decode capture 冻结 host Python gate → host gate 不能随 replay 变（device 动态/kernel mask 或 only-eager）**；aiv_probe 同名→统一 superset SO；P1b `_restore()` 重置→boot hook；chunk 级 seq_lens→总长上界。
 - **运行日志静默**：`apply_q4_quiet_logs.py`（`91af4fe7`）非 debug 态静默 `[q4-*]` print + logger（`Q4_DEBUG_LOG=1` 恢复；verify_state OK）；**三机 v2 已生效、`q4_total=0`**；`gate_r13_quietv2_1340.txt` FAIL 0 三段 ALL_OK（含 `quiet-log sitecustomize (Q4_DEBUG_LOG off)` 校验）；gate_check 加 quiet-log 检查。
+- **C16 门禁（即刻生效）**：每臂记 aggregate_tps/per_req_tps/AL/decode_step/prefill_s；判定 C16 不退化 vs 同窗 base（−1–2% 内）；gate_check 加 C16 校验行；KEEP 资产 README §3.x 数据/门禁须含 C16。
 - **性能测量纪律**：**GEMV tiling 一律冷测（N distinct 权重）**（R13-E 教训）；**profile 态 wall/host/comm 膨胀 ~3×→用非 profile step 交叉**；**multi-rank export 才可信（comm 36%=skew 伪影）**；同窗 base 必须；108 诊断窗 phase/per-op 探针（[q4-host-phase]/host_op_probe/样本子探针）。
 - 108/110/109 owner=infra2；hidden/trace 数据在 `prof/raw/r12_*/`。

@@ -745,6 +745,9 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **说明**：ple ①+② 与 P-PLE-align（③）合并为 v3 单 apply；`Q4_PLE_SHARE_ALIGN=0`/`Q4_PLE_FAST_BUILD=0` 可单变量回退；col0 等价→eq 门禁已过（GSM100/needle/verify）。
 - **下一步**：v8c-fix `58bc6bc9` → A v2 `968aa44c` → v6 `0ca4f708` → cn3c+gm2 → GDN 连续窗（B 重写 proto1k→1f→1h→1b→1e→acc→timing）→ A1 gating → G1；110/109 不动。
 
+
+- **C16 门禁（自 2026-12-22 起，即刻生效）**：每臂必记 `aggregate_tps` / `per_req_tps` / `AL` / `decode_step` / `prefill_s`；判定 **C16 不退化 vs 同窗 base（−1–2% 内）**；gate 文件/gate_check 含 C16 校验行；后续所有 KEEP 的 README §3.x「数据/门禁」须含 C16 数字（三机 KEEP 终态 C16 数字由 infra2 补跑入档）。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

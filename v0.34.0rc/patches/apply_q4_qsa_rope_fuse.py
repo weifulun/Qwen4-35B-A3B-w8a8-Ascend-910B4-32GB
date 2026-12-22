@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Round-13 #1 draft 小 op 融合（cannop-qsa；P2）— rope 簇单 Triton kernel（v3：bf16 per-op 舍入模拟 + 显式 .to(tl.bfloat16) store + try/except fallback + 计数/错误诊断）。
+"""Round-13 #1 draft 小 op 融合（cannop-qsa；P2）— rope 簇单 Triton kernel（v4.1 KEEP：per-op bf16 舍入模拟 + 显式 .to(tl.bfloat16) store + try/except fallback + 计数/错误诊断；v5 hook 序修复：_hook_on 若存在 rope-full hook 行则插其前，否则 exec vllm 前 → fuse 永远在 full 前，boot 稳定）。
 对象：`vllm_ascend/models/qwen4_exp/qsa.py::apply_qsa_rope`（Ascend override；upstream indexer.apply_qsa_rope=它）。
 draft 图（Stream 3526）内 rope 簇小 op（4 forwards/步）：Mul_Slice [4,64] 32/步 51.7µs + Mul [4,2,32]/[4,1,32] 16/步 44.0 + 24.8µs + Sub/Add [4,2,32]/[4,1,32] ~25µs + Cat [4,2,64;4,2,192] 16.9 + Cat [4,2,32]/[4,1,32] 24.3µs ≈ 150–180µs/步（device）→ 融合为 1 kernel。
 改动（env `Q4_QSA_ROPE_FUSE=1` 默认；0 回退旧 torch 链；仅 neox/bf16/contiguous/[T,H,256]/rotary_dim=64/cos,sin [T,32]/**T<=256（保护 prefill/TTFT：prefill T=16384 → 回退旧路；decode rows≤96 → fused）** 时生效；否则旧路）：
@@ -34,17 +34,22 @@ def _hook_on():
         open(START,"w").write(s)
         print("[%s] start.sh stale rope hook line(s) removed (%d)"%(TAG,len(stale)))
     lines=s.splitlines(keepends=True); idx=None
-    # v4: insert LAST, right before `exec vllm serve` (after P1b + all other qsa hooks,
-    # e.g. 27093_rmsnorm_gate/no_fill whose combined output is base 2f59b3c4).
+    # v5: keep rope-fuse BEFORE rope-full. If a rope-full hook line exists, insert
+    # immediately before it; else insert right before `exec vllm serve` (after P1b +
+    # all other qsa hooks, e.g. 27093_rmsnorm_gate/no_fill whose combined output is
+    # base 2f59b3c4).  This survives boot: the fuse hook's own --apply re-runs
+    # _hook_on() and must NOT leapfrog the rope-full hook.
     for i,l in enumerate(lines):
-        if l.lstrip().startswith("exec ") and "vllm" in l:
-            idx=i
+        if "apply_q4_qsa_rope_full.py --apply" in l: idx=i
+    if idx is None:
+        for i,l in enumerate(lines):
+            if l.lstrip().startswith("exec ") and "vllm" in l: idx=i
     if idx is None:
         for i,l in enumerate(lines):
             if "apply_p1b_v034.py" in l: idx=i+1
     if idx is None: print("[%s] FATAL start.sh anchor missing (no exec vllm / P1b)"%TAG); sys.exit(4)
     lines.insert(idx,("\n" if idx>0 and not lines[idx-1].endswith("\n") else "")+HOOK+"\n")
-    open(START,"w").write("".join(lines)); print("[%s] start.sh hook inserted before exec vllm (last hook)"%TAG)
+    open(START,"w").write("".join(lines)); print("[%s] start.sh hook inserted before rope-full hook (or exec vllm)"%TAG)
 def _hook_off():
     if not os.path.isfile(START): return
     s=open(START).read()

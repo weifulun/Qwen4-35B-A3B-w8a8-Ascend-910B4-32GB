@@ -771,6 +771,18 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **R13 七 KEEP**：A1-graph v3 / R13-E v3 / M4' v2b / G-A / PLE v3 / GDN B protoB / rope fuse v4.1。
 - **下一步**：R13 收口 → 终态汇总（lead）。
 
+
+## 3.24 第十二轮（Round-13；长线攻坚中）—— 第八个 KEEP：rope-full fusion（QSA rope cache gather+mrope merge 单 kernel）；三机终态 v7（gate `gate_r13_ROPE_FULL_0305.txt` 336 行 FAIL 0）
+
+- **rope-full fusion = Round-13 第八个 KEEP（三机）**：QSA Index/IndexCheck 簇（rope cache gather + mrope merge 45.9µs）→ 1 Triton kernel `_q4_qsa_rope_full_kernel`（gather+mrope axis 选路+clamp+per-op bf16 舍入+passthrough；fallback 含 rope-fuse）。
+  * **正确性**：EQ bitwise 全 True（maxdiff=0/max_ulp=0；rows 1..96/H1-2/1D-3D/interleaved/transposed/clamp/fp32/non-neox/T=512）；`ROPE_FULL_DIAG full_calls=91 full_err=None`；`ROPE_FULL_EQ_RESULT: ALL_OK`；guards neox/bf16/contiguous/T≤256/rotary64；env `Q4_QSA_ROPE_FULL=1/0`。
+  * **资产**：`patches/apply_q4_qsa_rope_full.py`（**`cf2b5486`**；qsa.py `d18a5ead`→**`78428db8`**）+ `patches/apply_q4_qsa_rope_fuse.py` 更新（**`42f90e44`** hook v5 序修版；`_hook_on` 若存在 rope-full hook 行→插其前；否则 exec 前；boot 稳定）；`assets/r13_rope_full/{qsa.py 78428db8, r13_qsa_rope_full_mock_108.py 81760ffb, r13_qsa_rope_full_eq_108.py 9c41c878}`。
+  * **三机终态 v7**：starts **108 `047d1c91` / 110 `0a1ccf34` / 109 `eb219d42`**；三机 **qsa.py `78428db8`**；rope hook 序 **fuse(123) < full(124) < exec(125)**；rope-fuse apply `42f90e44` / rope-full apply `cf2b5486`；其余不变（mh `850e4ce4`/sc `c0cb0345`/td `30240e3c`/se `a1bb6d7e`/m4 `2531486a`/ms `41ef7e4f`/default `389007cf`/cu `cbbacea8`/mr `4c43a390`/li `7c98a41b`/qi `10b2d686`/gdn_recurr `379b888c`）；**gate `gate_r13_ROPE_FULL_0305.txt`（336 行 FAIL 0；三段 ALL_OK；含 EXP_SHA、qsa `78428db8`、rope-fuse/full apply sha、hook count/line 校验）**。
+  * **数据**：108 首测：**QSA_AFTER_BOOT=78428db8**；GSM50 50/50；GSM100 97；needle/safety/errors/KV/verify ✓；**probe c1 15.03/15.03（≈v6）；c4 21.43/21.04（−0.04~−0.17）；c8 25.86/25.74（−0.19~−0.21）；c16 1598.1/1622.7（+7–9% 噪声/正向）；r7 15.03/15.05** → KEEP；110 sync：GSM50 48/GSM100 99/probe c1 15.12–15.10（+0.05 噪声）/c4 21.95–21.04/c8 26.33–25.96/c16 1431.6–1482.8/r7 15.09–15.09；109 sync：GSM50 50/GSM100 98/probe c1 15.22–14.95/c4 21.40–21.13/c8 26.28–25.89/c16 1475.5–1458.0/r7 15.03–15.04；**C16 gate：108 1407.1 / 110 1512.4 / 109 1448.7 ok32 ≥1400（108 prefill 14.0s 噪声）**。
+  * **hook 序 v5 教训**：首窗 `QSA_AFTER_BOOT=d18a5ead`（rope-full 未生效）——rope-fuse v4.1 `_hook_on` boot 时把自己从 L123 重插到 exec 前（=full 行之后）→ full→fuse 翻转 → full 先跑在 base 2f59b3c4 上 skipped；修 rope-fuse `_hook_on`（插 rope-full hook 行前）→ fuse(123)<full(124)<exec(125)，重窗成功。
+- **R13 八 KEEP**：A1-graph v3 / R13-E v3 / M4' v2b / G-A / PLE v3 / GDN B protoB / rope fuse v4.1 / rope-full fusion。
+- **下一步**：Axpy 余簇 P2 待 cannop-qsa；R13 收口/终态汇总（lead）。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

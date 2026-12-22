@@ -16,10 +16,10 @@ import os
 import site
 import sys
 
-MARKER = "# q4-quiet-logs v1"
+MARKER = "# q4-quiet-logs"
 
-SITECUSTOMIZE_BODY = '''# q4-quiet-logs v1
-# Hide custom deployment debug prints ("[q4-...") unless Q4_DEBUG_LOG=1.
+SITECUSTOMIZE_BODY = '''# q4-quiet-logs v2
+# Hide custom deployment debug prints/logs ("[q4-...") unless Q4_DEBUG_LOG=1.
 # Deployment tools that probe state with `--status` keep their full output.
 import builtins as _q4_builtins
 import os as _q4_os
@@ -36,6 +36,23 @@ if _q4_os.environ.get("Q4_DEBUG_LOG", "0").strip().lower() not in (
         return _q4_print(*args, **kwargs)
 
     _q4_builtins.print = _q4_quiet_print
+
+    try:
+        import logging as _q4_logging
+        _q4_orig_handle = _q4_logging.Logger.handle
+
+        def _q4_quiet_handle(self, record):
+            try:
+                _q4_msg = record.getMessage()
+            except Exception:
+                _q4_msg = None
+            if isinstance(_q4_msg, str) and _q4_msg.startswith("[q4-"):
+                return None
+            return _q4_orig_handle(self, record)
+
+        _q4_logging.Logger.handle = _q4_quiet_handle
+    except Exception:
+        pass
 '''
 
 

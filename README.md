@@ -111,8 +111,8 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
   HC glue v3 + hc_bs4、pair union sparse gen（#24626/#26204）、DVA gather v3/dense、GDN norm、routeA v3 等。
   对应补丁脚本与二进制资产见 [`v0.34.0rc/patches/`](v0.34.0rc/patches/) 与
   [`v0.34.0rc/assets/`](v0.34.0rc/assets/)。
-- **运行日志**：非 debug 态关闭自定义调试打印、只保留原生 vllm/vllm-ascend 日志
-  （`apply_q4_quiet_logs.py` 安装 sitecustomize 过滤 `[q4-*]` 打印；设 `Q4_DEBUG_LOG=1` 可临时恢复）。
+- **运行日志**：非 debug 态关闭自定义调试打印/日志、只保留原生 vllm/vllm-ascend 日志
+  （`apply_q4_quiet_logs.py` 安装 sitecustomize 过滤 `[q4-*]` 的 print 与 logger 记录；设 `Q4_DEBUG_LOG=1` 可临时恢复）。
 
 ---
 

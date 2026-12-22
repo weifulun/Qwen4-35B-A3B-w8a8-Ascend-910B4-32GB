@@ -699,6 +699,18 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 
 - **运行日志静默（quiet logs）**：非 debug 态关闭自定义 `[q4-*]` 调试打印、仅保留原生 vllm/vllm-ascend 日志——`patches/apply_q4_quiet_logs.py`（`91af4fe7`；`--apply/--revert/--status`）安装 site-packages `sitecustomize.py`，过滤首参以 `[q4-` 开头的 `print()` **及 msg 以 `[q4-` 开头的 logger 记录**；**`Q4_DEBUG_LOG=1`（true/on/yes）恢复自定义日志**；`--status` 类探测输出不受影响（verify_state OK）；三机已应用（E v3 三机 KEEP 终态直接带上）；`gate_check.sh` 已加 quiet-log 检查（测试窗需抓 `[q4-...]` 记录时临时 `export Q4_DEBUG_LOG=1`）。
 
+
+## 3.18 第十二轮（Round-13；长线攻坚中）—— 第二个 KEEP：R13-E v3（short-fold 双桶图 D1）+ quiet logs；三机终态（gate `gate_r13_ev3_1301.txt` FAIL 0 三段 ALL_OK）
+
+- **R13-E v3 = Round-13 第二个 KEEP（三机）**：**short-fold 双桶图 D1**——仅 FULL、num_tokens∈{6,24,48} 且 `max(seq_lens_cpu_upper_bound)≤2051` 用 bucket=1（短折叠 kernel）；c4/c8 与 draft/spec/长 ctx → bucket=0（CANN 路径）。
+  * **演进/根因**：v1（batch-desc bucket + `_EXTRA_CTX`）→ vllm `TorchCompileWithNoGuardsWrapper`（fullgraph/dynamic=False/skip-all-guards）→ host bucket 不进守卫 → bucket1 复用 bucket0 FX；v2（qsa_select 改 opaque custom op）→ dispatch bucket=1 ✓/impl capture ✓ 但 `_EXTRA_CTX = _ExtraForwardContextProxy` 白名单拒 `q4_short_bucket`（AttributeError 被吞→li 读 0）→ gate 恒 False；**v3**：`ForwardContext.additional_kwargs["q4_short_bucket"]=desc.bucket`（capture 的 `with set_forward_context` 内设；li 读）→ **engaged ✓**。
+  * **资产**：`patches/apply_q4_qsa_r13_short_bucket_v3.py`（**`ff4cbb1b`**；`cudagraph_utils.py` `e2f3ad9e`→**`cbbacea8`**；`model_runner.py` `25d555c2`→**`4c43a390`**；`lightning_indexer.py` `4a513539`→**`7c98a41b`**）；mock `84b0bc00`；`assets/r13e_short_bucket/{cudagraph_utils.py, model_runner.py, lightning_indexer.py, r13_short_bucket_mock_108_v3.py}`。
+  * **新三机终态**：**110 `e4440406`** / **109 `4edd8009`** / **108 `4e43a60c`**（三机同 4b）；三机 cu `cbbacea8` / mr `4c43a390` / li `7c98a41b` + default.py `389007cf` + `Q4_LMHEAD_GRAPH=1` + **quiet logs QCV=1**；model.env 不变（`d2c5f174`/`f03f3e74`/`933adf16`）；**gate `gate_r13_ev3_1301.txt`（281 行 FAIL 0 三段 ALL_OK）**。
+  * **数据**：engaged rows=48/24/6（bucket=1 short；block_topk=512）×24 行；dispatch bucket=1 8542 行；GC gate skip bucket=False；GSM50 50/50·49–50/needle/verify/KV 7502 ✓；**108** probe c1 15.78（base 15.91 → −0.13~−0.15ms）/c4≈/c8≈；code-only +1.2%；**110** c1 15.73（15.84→−0.11）/r7 avg 15.55；code-only ≈+1.2%；**109** c1 15.38（15.92→−0.54）/c4 21.62（−0.22）/c8 25.94（−0.46）→ **C1 小正 / c4-c8 中性偏正 / KEEP 三机**。
+- **运行日志静默（quiet logs，随本 base；v2）**：非 debug 态过滤自定义 `[q4-*]` 的 print **与 logger 记录**（v2 增加 Logger.handle 过滤：此前残留的 `[q4-kvoff-c-debug]` WARNING / `[q4-shared-fused]` INFO 亦静默）；`Q4_DEBUG_LOG=1` 临时恢复；`--status` 探测输出不受影响。
+- **M4' 三合一（moeopt）→ 判负归档**：108 首测 c8 +0.40~0.47ms（Triton rows48 慢 ~10µs/call×44 vs CANN）；门禁通过；revert；micro3（`bf6689f1`）判 nb/BN≤base 才复测，否则归档（不做 AscendC）。
+- **Round-13 其余（进行中）**：A host（A4-wrapper/A3-launch/A2/A-v2；exec-probe v7 `f62a7e38`；A4 v6 `0d372665`；v7 `0daa34e7`）；gating Slice micro `71e78bdf`；MegaMoe 2 卡 micro `1e79fb76`；G1 distributed greedy verify（`842191ee`/`5b885dba` 备份）；GDN RS=32（`GDN_RECURR_REWRITE_PLAN_R13.md afb0a6c0`）；HC cn3+gm2（`17233511`）；AL K4/K6/G-cheap 关闭；pack/CJ-5/batch-sharded 归档。
+- **缺口（R13 两 KEEP 后）**：C1 110 ~224–231（probe 15.73）/109 ~230（probe 15.38）→ 250；c4 110 632.9/109 618→676/705；c8 110 1051/109 1043→1125/1163；主攻 A 其余 + GDN/HC/MoE 深水 + G1。
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

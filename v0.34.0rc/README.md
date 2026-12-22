@@ -759,6 +759,18 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **说明**：C16 门禁（自 2026-12-22 起）已纳入本 KEEP（agg/per_req/AL/decode_step/prefill_s + ok32；C16 不退化 vs 同窗 base）；#25183/GDN host metadata 相关结论见 §3.20。
 - **下一步**：cn3e/gm4（hc）→ A1b+A2+ot_gating_v2（moeopt）→ G1 → A4-merge/draft。
 
+
+## 3.23 第十二轮（Round-13；长线攻坚中）—— 第七个 KEEP：rope fuse v4.1（QSA rope 簇融合）；三机终态 v6（gate `gate_r13_ROPE4_0144.txt` 324 行 FAIL 0）
+
+- **rope fuse v4.1 = Round-13 第七个 KEEP（三机）**：QSA rope 簇（150–180µs/步 device：Mul_Slice 51.7 / Mul 44+24.8 / Sub-Add 25 / Cat 16.9+24.3）→ 1 Triton kernel `_q4_qsa_rope_compute_kernel`（row 256：out[0:32]=x1 cos−x2 sin；[32:64]=x2 cos+x1 sin；[64:256] passthrough；保留 cache gather/mrope merge/reorder；fp32→bf16）。
+  * **正确性**：per-op bf16 舍入（`(x*c)`/`(x*s)`/加减各自 `.to(tl.bfloat16)`）+ 显式 store `.to(tl.bfloat16)` → **EQ bitwise 全 True（maxdiff=0）**；T=512 fallback exact；`fused_calls=262 err=None` + `ROPE_EQ_RESULT: ALL_OK`；T≤256 guard（prefill TTFT 不退化；decode/capture rows≤96 fused；dummy T=4096 旧路）；try/except fallback；cos/sin dtype==tensor；env `Q4_QSA_ROPE_FUSE=1/0`。
+  * **资产**：`patches/apply_q4_qsa_rope_fuse.py`（**`270ff911`**；boot hook 自动插在 `exec vllm serve` 正前（line 123 hook / 124 exec；所有 qsa hooks 之后）；自动迁移旧 hook；`--revert` 删 hook+还原）；`assets/r13_rope/qsa.py`（`2f59b3c4`→**`d18a5ead`**）；mock `0d118577`。
+  * **三机终态 v6**：starts **108 `4931490f` / 110 `67fa0d9c` / 109 `2042028a`**；三机 **qsa.py `d18a5ead`**（其余不变：mh `850e4ce4`/sc `c0cb0345`/td `30240e3c`/se `a1bb6d7e`/m4 `2531486a`/ms `41ef7e4f`/default `389007cf`/cu `cbbacea8`/mr `4c43a390`/li `7c98a41b`/qi `10b2d686`/gdn_recurr `379b888c`）；**gate `gate_r13_ROPE4_0144.txt`（324 行 FAIL 0；三段 ALL_OK；含 EXP_SHA、#27093 qsa `d18a5ead`、rope hook count/line 校验）**。
+  * **数据**：108 首测：EQ bitwise 全 True（maxdiff=0）；T=512 fallback exact；fused_calls=262 err=None；ALL_OK；eager old 363.2 vs fused 244.4µs/call；GSM50 50/50；GSM100 98；needle/safety/errors/KV/verify ✓；**probe c1 15.03/15.06（boot 15.02/14.99；base 15.13/15.11 → −0.05~−0.12）；c4 21.47/21.21；c8 26.05/25.95；c16 1442.4/1481.0；r7 15.05/15.04（−0.06~−0.08）** → 判正 KEEP；110/109 sync：GSM50 49/48；GSM100 96/97；probe 110 c1 15.04/15.06/c16 1420.0/1462.5；109 c1 15.01/14.95/c16 1421.1/1489.2；needle/safety/errors/KV/verify ✓；**C16 gate：108 1504.8 / 110 1501.4 / 109 1499.6 ok32 ≥ floor 1400**。
+  * **v1→v3→v4.1 教训**：v1 EQ FAIL = fused kernel 系统性错（① `tl.store(fp32→bf16 ptr)` Ascend triton 隐式 cast 不安全；② fp32 一次舍入 vs torch bf16 逐步舍入 ≤~2 ulp > 1ulp）；v3 per-op bf16 舍入+显式 store → EQ bitwise 过，但 boot hook 在 start.sh L48（P1b 后）被 L49 27093 hook 改写/还原 → QSA_AFTER_BOOT=base（FS≠server）；**v4.1 hook 移到 exec 前（所有 qsa hooks 之后）+ 自动迁移 + eq 前缀 `rope-eq ` 可见（quiet 免疫）** → server 真加载 fused。
+- **R13 七 KEEP**：A1-graph v3 / R13-E v3 / M4' v2b / G-A / PLE v3 / GDN B protoB / rope fuse v4.1。
+- **下一步**：R13 收口 → 终态汇总（lead）。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

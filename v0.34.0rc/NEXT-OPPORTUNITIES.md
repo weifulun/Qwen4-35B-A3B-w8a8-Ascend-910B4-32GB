@@ -40,5 +40,6 @@
 - **门禁**：C1 不劣化 + c4/c8 正 + GSM50/100 + **needle 131K 必过** + safety + verify + reload + Dynamo/Traceback/ERROR=0；负→revert→gate ALL_OK；**determinism identical=True**（host C-only 教训）。
 - **SOP**：measure→health 200 稳定→safety/verify→最后才 restart/revert（SP 乱值=窗口编排干扰教训）；108 诊断窗/临时容器 用后清理；单变量/错峰/静默。
 - **Dynamo/图纪律**：opaque custom-op Python 内无 traced reader；模块级 env/`__import__("os")` 门控；**NPUGraph decode capture 冻结 host Python gate → host gate 不能随 replay 变（device 动态/kernel mask 或 only-eager）**；aiv_probe 同名→统一 superset SO；P1b `_restore()` 重置→boot hook；chunk 级 seq_lens→总长上界。
+- **运行日志静默**：`apply_q4_quiet_logs.py`（`c696ab46`）非 debug 态静默 `[q4-*]` 打印（`Q4_DEBUG_LOG=1` 恢复；verify_state OK）；110/109 已应用、108 待窗后；gate_check 加 quiet-log 检查。
 - **性能测量纪律**：**GEMV tiling 一律冷测（N distinct 权重）**（R13-E 教训）；**profile 态 wall/host/comm 膨胀 ~3×→用非 profile step 交叉**；**multi-rank export 才可信（comm 36%=skew 伪影）**；同窗 base 必须；108 诊断窗 phase/per-op 探针（[q4-host-phase]/host_op_probe/样本子探针）。
 - 108/110/109 owner=infra2；hidden/trace 数据在 `prof/raw/r12_*/`。

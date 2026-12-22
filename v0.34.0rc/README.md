@@ -697,6 +697,8 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - **已否/关闭（R13）**：batch-sharded sampling（首测未兑现）、pack（micro 归档）、AL K4/K6、G-cheap（A/B/next-token 全关）、CJ-5 real-shape NO-GO 实证、HC R14 int8/AIV cn2 FAIL→② 关闭、CJ-3、短折叠 v3 capture-frozen 等（R12 已关档不重开）。
 - **缺口（A1-graph v3 后）**：C1 110 ~224–231（probe 15.84）、109 ~230（probe 15.92）→ 250；c4 110 632.9/109 618→676/705；c8 110 1051/109 1043→1125/1163；**主攻 A 其余（A4-wrapper/A3/A2/A5）+ E + B/C/D + G1**。
 
+- **运行日志静默（quiet logs）**：非 debug 态关闭自定义 `[q4-*]` 调试打印、仅保留原生 vllm/vllm-ascend 日志——`patches/apply_q4_quiet_logs.py`（`c696ab46`；`--apply/--revert/--status`）安装 site-packages `sitecustomize.py`，过滤首参以 `[q4-` 开头的 `print()`；**`Q4_DEBUG_LOG=1`（true/on/yes）恢复自定义日志**；`--status` 类探测输出不受影响（verify_state OK）；110/109 已应用+restart 验证（`[q4-` 日志 0 条、verify_state ALL_OK、gate ALL_OK）；108 在候选窗结束后应用；`gate_check.sh` 已加 quiet-log 检查（测试窗需抓 `[q4-...]` 记录时临时 `export Q4_DEBUG_LOG=1`）。
+
 ## 4. 评测脚本（`scripts/`）
 | 脚本 | 用途 |
 |---|---|

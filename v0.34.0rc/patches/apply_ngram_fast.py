@@ -32,7 +32,8 @@ import sys
 WS = os.environ.get("Q4_WS", "/vllm-workspace")
 FILE = os.path.join(WS, "vllm-ascend", "vllm_ascend", "models", "qwen4_exp", "model_state.py")
 BAK = ".orig_ngramfast"
-MARK = "[ngram-fast]"
+MARK = "[q4-ngram-fast]"
+OLD_MARK = "[ngram-fast]"
 
 OLD_HEAD = """    def _prepare_ngram_context(self, input_batch, req_states):
         if input_batch.pcp is None or getattr(input_batch, "is_dummy", False):
@@ -40,7 +41,7 @@ OLD_HEAD = """    def _prepare_ngram_context(self, input_batch, req_states):
 """
 
 NEW_HEAD = """    def _prepare_ngram_context(self, input_batch, req_states):
-        # [ngram-fast] fused triton path for the common single-rank decode case
+        # [q4-ngram-fast] fused triton path for the common single-rank decode case
         if (
             os.environ.get("Q4_FAST_NGRAM", "0") == "1"
             and getattr(self, "uses_ngram_embedding", False)
@@ -55,11 +56,11 @@ NEW_HEAD = """    def _prepare_ngram_context(self, input_batch, req_states):
 """
 
 IMPORT_ANCHOR = "from __future__ import annotations\n\nfrom typing import Any\n"
-IMPORT_NEW = "from __future__ import annotations\n\nimport os  # [ngram-fast]\nfrom typing import Any\n"
+IMPORT_NEW = "from __future__ import annotations\n\nimport os  # [q4-ngram-fast]\nfrom typing import Any\n"
 
 APPENDIX = """
 
-# [ngram-fast] begin
+# [q4-ngram-fast] begin
 try:
     import triton
     import triton.language as tl
@@ -125,7 +126,7 @@ def _q4_ngram_context_fast(state, input_batch, req_states):
             if not getattr(state, "_q4_ngram_fast_warned", False):
                 state._q4_ngram_fast_warned = True
                 print(
-                    "[ngram-fast] fallback: devices idx=%s ncomp=%s ids=%s"
+                    "[q4-ngram-fast] fallback: devices idx=%s ncomp=%s ids=%s"
                     % (idx_mapping.device, ncomp.device, all_ids.device),
                     flush=True,
                 )
@@ -151,14 +152,21 @@ def _q4_ngram_context_fast(state, input_batch, req_states):
     except Exception as exc:  # pragma: no cover
         if not getattr(state, "_q4_ngram_fast_warned", False):
             state._q4_ngram_fast_warned = True
-            print("[ngram-fast] fallback: %s: %s" % (type(exc).__name__, exc), flush=True)
+            print("[q4-ngram-fast] fallback: %s: %s" % (type(exc).__name__, exc), flush=True)
         return None
-# [ngram-fast] end
+# [q4-ngram-fast] end
 """
 
 
+OLD_NEW_HEAD = NEW_HEAD.replace("[q4-ngram-fast]", OLD_MARK)  # 兼容旧机：旧 tag 已打补丁态
+
+
 def _patched(src):
-    return MARK in src and NEW_HEAD in src and "_q4_ngram_ctx_kernel" in src
+    return (
+        (MARK in src or OLD_MARK in src)
+        and (NEW_HEAD in src or OLD_NEW_HEAD in src)
+        and "_q4_ngram_ctx_kernel" in src
+    )
 
 
 def _syntax_ok(src):
@@ -171,31 +179,43 @@ def _syntax_ok(src):
 
 def status():
     if not os.path.isfile(FILE):
-        print("[ngram-fast] MISSING %s" % FILE)
+        print("[q4-ngram-fast] MISSING %s" % FILE)
         return 2
     src = open(FILE).read()
     ok, err = _syntax_ok(src)
-    print("[ngram-fast] status: patched=%s syntax_ok=%s %s" % (_patched(src), ok, err))
+    _tag = MARK if MARK in src else (OLD_MARK if OLD_MARK in src else "-")
+    print("[q4-ngram-fast] status: patched=%s tag=%s syntax_ok=%s %s" % (_patched(src), _tag, ok, err))
     return 0 if (_patched(src) and ok) else 1
 
 
 def apply():
     if not os.path.isfile(FILE):
-        print("[ngram-fast] MISSING %s" % FILE)
+        print("[q4-ngram-fast] MISSING %s" % FILE)
         return 2
     src = open(FILE).read()
     if _patched(src):
-        print("[ngram-fast] already applied")
+        if OLD_MARK in src:
+            out = src.replace(OLD_MARK, MARK)
+            ok, err = _syntax_ok(out)
+            if not ok or not _patched(out):
+                print("[q4-ngram-fast] REFUSE tag-sync: syntax_ok=%s patched=%s %s" % (ok, _patched(out), err))
+                return 4
+            if not os.path.exists(FILE + BAK):
+                open(FILE + BAK, "w").write(src)
+            open(FILE, "w").write(out)
+            print("[q4-ngram-fast] tag synced (legacy [ngram-fast] -> [q4-ngram-fast]; no behavior change)")
+            return status()
+        print("[q4-ngram-fast] already applied")
         return status()
     if OLD_HEAD not in src:
-        print("[ngram-fast] ANCHOR MISSING (_prepare_ngram_context head)")
+        print("[q4-ngram-fast] ANCHOR MISSING (_prepare_ngram_context head)")
         return 3
     if not os.path.exists(FILE + BAK):
         open(FILE + BAK, "w").write(src)
     out = src.replace(OLD_HEAD, NEW_HEAD, 1)
-    if "import os  # [ngram-fast]" not in out:
+    if "import os  # [q4-ngram-fast]" not in out:
         if IMPORT_ANCHOR not in out:
-            print("[ngram-fast] IMPORT ANCHOR MISSING")
+            print("[q4-ngram-fast] IMPORT ANCHOR MISSING")
             return 3
         out = out.replace(IMPORT_ANCHOR, IMPORT_NEW, 1)
     if not out.endswith("\n"):
@@ -203,10 +223,10 @@ def apply():
     out += APPENDIX
     ok, err = _syntax_ok(out)
     if not ok or not _patched(out):
-        print("[ngram-fast] REFUSE: syntax_ok=%s patched=%s %s" % (ok, _patched(out), err))
+        print("[q4-ngram-fast] REFUSE: syntax_ok=%s patched=%s %s" % (ok, _patched(out), err))
         return 4
     open(FILE, "w").write(out)
-    print("[ngram-fast] model_state.py: fused triton ngram-context prepare (AST ok)")
+    print("[q4-ngram-fast] model_state.py: fused triton ngram-context prepare (AST ok)")
     return status()
 
 
@@ -215,18 +235,24 @@ def revert():
         return 0
     src = open(FILE).read()
     changed = 0
-    if NEW_HEAD in src:
-        src = src.replace(NEW_HEAD, OLD_HEAD, 1)
-        changed = 1
-    idx = src.find("\n# [ngram-fast] begin")
-    if idx >= 0:
-        end = src.find("# [ngram-fast] end", idx)
-        if end >= 0:
-            src = src[:idx] + src[end + len("# [ngram-fast] end"):]
+    for _head in (NEW_HEAD, OLD_NEW_HEAD):
+        if _head in src:
+            src = src.replace(_head, OLD_HEAD, 1)
             changed = 1
-    if "import os  # [ngram-fast]\n" in src:
-        src = src.replace("import os  # [ngram-fast]\n", "", 1)
-        changed = 1
+            break
+    for _tag in (MARK, OLD_MARK):
+        idx = src.find("\n# %s begin" % _tag)
+        if idx >= 0:
+            end = src.find("# %s end" % _tag, idx)
+            if end >= 0:
+                src = src[:idx] + src[end + len("# %s end" % _tag):]
+                changed = 1
+                break
+    for _imp in ("import os  # %s\n" % MARK, "import os  # %s\n" % OLD_MARK):
+        if _imp in src:
+            src = src.replace(_imp, "", 1)
+            changed = 1
+            break
     if changed:
         src = src.rstrip("\n") + "\n"
         open(FILE, "w").write(src)
@@ -239,7 +265,7 @@ def revert():
 
 if __name__ == "__main__":
     if "--revert" in sys.argv:
-        print("[ngram-fast] reverted %d file(s)" % revert())
+        print("[q4-ngram-fast] reverted %d file(s)" % revert())
         sys.exit(0)
     if "--check" in sys.argv or "--status" in sys.argv:
         sys.exit(status())

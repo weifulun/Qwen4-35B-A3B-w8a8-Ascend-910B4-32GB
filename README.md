@@ -1,61 +1,71 @@
-# Qwen4-35B-A3B（W8A8）· 8×Ascend 910B4 32GB · vllm-ascend v0.34.0rc1
+# Qwen4-35B-A3B（W8A8）· 单机 8×Ascend 910B4 32GB · vllm-ascend v0.34.0rc1
 
-在**单机 8×Ascend 910B4 32GB** 上以 vLLM（vllm-ascend v0.34.0rc1）部署 `Qwen4-35B-A3B` W8A8
-（ModelSlim 量化 + MTP 投机解码，1M 上下文）的一套**容量态**推理方案与源码级性能补丁。
+在**单机 8× Ascend 910B4 32GB** 上以 vLLM（vllm-ascend v0.34.0rc1 / vLLM 0.34.0）部署
+`Qwen4-35B-A3B` W8A8（ModelSlim 量化 + MTP 投机解码，1M 上下文）的一套**容量态**推理方案与源码级性能补丁集。
 
 项目包含两部分：
 
 - **容量态 KV 体系**：QSA DVA 分层 KV（L1 HBM BF16 热层 + L2 Host DRAM WHT-4bit 压缩层）
   + vLLM 原生 KV offload（L1-only，CPU tier），支撑 131K–920K 长上下文与高并发；
-- **吞吐优化补丁集**：面向 vllm-ascend v0.34.0rc1 的源码补丁与算子资产
-  （QSA/LIv2、MoE gate+路由、HC/小 GEMM、DVA gather、图/启动配置等）。
+- **源码级优化补丁集**（终态 v7，八项 KEEP）：面向 vllm-ascend v0.34.0rc1 的 60+ 补丁与算子资产
+  —— 图/调度与采样（A1-graph v3、short-fold 双桶图）、QSA（rope fuse v4.1、rope-full）、GDN（G-A、GDN B）、
+  MoE（M4' v2b、M5）、HC / 小 GEMM、DVA、启动与 PGO。
 
-> 完整复现步骤、逐项补丁与实验记录见 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**；
-> 配置/补丁/脚本在 [`v0.34.0rc/`](v0.34.0rc/)；外部仓库引用与许可声明见
-> [`v0.34.0rc/THIRD_PARTY_NOTICES.md`](v0.34.0rc/THIRD_PARTY_NOTICES.md)。
+> 复现步骤、逐项补丁与实测记录见 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**；
+> 配置 / 补丁 / 脚本在 [`v0.34.0rc/`](v0.34.0rc/)；外部引用与许可声明见
+> [`v0.34.0rc/THIRD_PARTY_NOTICES.md`](v0.34.0rc/THIRD_PARTY_NOTICES.md)；后续机会点见
+> [`v0.34.0rc/NEXT-OPPORTUNITIES.md`](v0.34.0rc/NEXT-OPPORTUNITIES.md)。
 
 ---
 
 ## 亮点
 
-| 项 | 实测（单机 8×910B4 32GB） |
+| 项 | 实测（单机 8×910B4 32GB，终态 v7） |
 |---|---|
 | **KV tokens（DVA 池）** | **5,639,008**（5.38×@1M），7,502 blocks（L1 HBM 800 + L2 Host DRAM 6,702） |
-| **前缀内容容量总令牌数** | **9,259,274**（≈8.83×@1M；CPU offload tier 4,730 chunks / 3,620,266 tokens） |
-| **单流吞吐（tok/s）** | essay 107–126 / **code 221–230** / chat 163–176 |
-| **并发聚合吞吐（tok/s，512 token 输出）** | c1 171 / c8 743 / c16 1,169 / c32 1,830 |
+| **前缀内容容量合计** | **9,259,274 tokens**（≈8.83×@1M；CPU offload tier 4,730 chunks / 3,620,266 tokens） |
+| **单流解码** | **code-only×8 ≈ 233–240 tok/s**（decode step 15.0–15.1 ms，AL 3.85–3.95） |
+| **并发聚合吞吐**（512 tok 输出） | c4 **≈ 589–645** / c8 **≈ 946–969** / c16 **≈ 1452–1520** tok/s（C16 gate 1478–1519，ok32） |
 | **长上下文** | needle 131K / 262K / 920K PASS；2×920K 并发 PASS；32×131K 并发 PASS |
-| **精度** | GSM8K 50/50（100 题 97–100/100）；**GPQA-Diamond 88.55%**（thinking xhigh、无 token 预算、temp=1/top_p=0.95；官方 ≈86.9%） |
+| **精度** | GSM8K 50/50（100 题 96–100/100）；**GPQA-Diamond 88.55%**（thinking xhigh、无 token 预算、temp=1 / top_p=0.95；官方 ≈86.9%） |
+| **TTFT（clean cache 态）** | 44 **0.155 s** / 512 0.145 / 1500 0.366 / 2728 0.484 / 7751 0.712 / 11676 0.986 / 29961 2.347 s |
 
 ---
 
 ## 性能数据
 
-**硬件/配置**：单机 8× Ascend 910B4 32GB（A2），TP8 + EP8，W8A8 + **MTP spec5**，`MAX_MODEL_LEN=1048576`、
-`MAX_NUM_SEQS=32`、`BLOCK_SIZE=768`、`GPU_MEM_UTIL=0.88`、`--mamba-ssm-cache-dtype bfloat16`、
-C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
+**硬件 / 配置**：单机 8× Ascend 910B4 32GB（A2），TP8 + EP8，W8A8 + **MTP spec5**；
+`MAX_MODEL_LEN=1048576`、`MAX_NUM_SEQS=32`、`MAX_NUM_BATCHED_TOKENS=16384`、`BLOCK_SIZE=768`、
+`GPU_MEM_UTIL=0.88`、`--mamba-ssm-cache-dtype bfloat16`、`--kv-offloading-size 384`、
+`FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 口径：`temperature=0`、thinking 关闭、512 token 输出；真机实测。
 
-### 单流吞吐（tok/s）
+### 解码吞吐（终态 v7）
 
-| 负载 | 容量态 |
+| 项 | 值 |
 |---|---:|
-| essay（散文） | 107–126 |
-| code（代码） | 221–230 |
-| chat（对话） | 163–176 |
+| decode step（ms） | c1 **15.0–15.1**；c4 21.0–22.0；c8 25.7–26.3；c16 33.9–34.8 |
+| 投机接受长度 AL | 3.85–3.95（c1 / c8 / c16）；c4 3.80–3.85 |
+| 单流：code-only×8 中位（warm） | **≈ 233–240 tok/s** |
+| 并发聚合（c1 / c4 / c8 / c16） | ≈ 236–244 / 589–645 / 946–969 / 1452–1520 tok/s |
+| C16 gate（16 并发 × 512 tok，ok32） | aggregate **1478–1519 tok/s**（floor 1400） |
 
-- 投机接受长度 AL **3.86–3.90**，decode step **16.78–17.16 ms**（MTP5）；TTFT44 warm **132–142 ms**。
-- TTFT（warm，prompt tokens）：2K **0.40–0.46 s**；8K **0.65–0.86 s**；131K **≈10.3–10.6 s**。
-- 容量态下 DVA 走 union gather→scratch，≤4K 短 prompt prefill 较纯 HBM 方案慢 4–6×（容量换取的主要代价）。
+- C1 250 tok/s 目标**未达**（需 decode ≤ 14.5 ms，当前 15.0–15.1）；c4 / c8 也略有差距（见 `NEXT-OPPORTUNITIES.md`）。
+- 容量态下 DVA 走 union gather→scratch，≤4K 短 prompt prefill 较纯 HBM 方案慢（容量换取的主要代价，
+  详见 `v0.34.0rc/README.md §3.5`）。
 
-### 并发聚合吞吐（tok/s，512 token 输出）
+### TTFT（clean cache 态）
 
-| 并发 | 容量态 |
-|---|---:|
-| c1 | 171 |
-| c8 | 743 |
-| c16 | 1,169 |
-| c32 | 1,830 |
+> 口径：clean `model.env` + **清 `torch_compile_cache` 后重启** + settle / warmup + 多轮中位；
+> prompt 为唯一 salt（prompt tokens 略有 +10 偏移）。stale compile cache 会显著变慢（2728 可到 1.2 s），
+> 复现 TTFT 时务必清 cache 再测（协议见 `v0.34.0rc/README.md §7`）。
+
+| prompt tokens | 44 | 128 | 160 | 192 | 300 | 512 | 900 | 1024 | 1500 | 2728 | 7751 | 11676 | 29961 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| TTFT (s) | 0.155 | 0.152 | 0.148 | 0.144 | 0.151 | 0.145 | 0.147 | 0.148 | 0.366 | 0.484 | 0.712 | 0.986 | 2.347 |
+
+- 44–1024 tokens 为 ~0.145–0.155 s 平台；1500 起随 chunked prefill 阶梯上升；长 prompt 近似线性（≈0.092 s / 1k tokens at 2728–7751）。
+- R15 对 TTFT 做了专项优化（cap/图、host-sync、HC prefill A 包等）——**全部否证、0 KEEP**，详见 `v0.34.0rc/README.md §7`。
 
 ### KV 容量 / 显存
 
@@ -66,25 +76,25 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 | KV blocks | 7,502（L1 HBM 800 + L2 Host DRAM 6,702） |
 | L1 / L2 | L1 6.45 GiB（614K tok BF16 零拷贝）+ L2 16.87 GiB/卡（WHT-4bit 3.20×） |
 | HBM KV 占用/卡 | 11.67 GiB（npu-smi 余量 ~5.6 GB） |
-| 宿主 hugepages | 138 GiB（70,656×2MB，`DVA_GB=17`/卡） |
-| **+ CPU offload tier**（`--kv-offloading-size 384`，L1-only） | **4,730 chunks / 3,620,266 tokens**（pinned 48 GiB/rank；S1 池右尺寸 GDN768/PLE288/scratch 192·448） |
+| 宿主 hugepages | 138 GiB（70,656×2MB，`DVA_GB=17`/卡；固定池 GDN 768 / PLE 288 / scratch 192·448） |
+| **+ CPU offload tier**（`--kv-offloading-size 384`，L1-only） | **4,730 chunks / 3,620,266 tokens**（pinned 48 GiB/rank） |
 | **前缀内容容量合计** | **9,259,274 tokens（≈8.83×@1M）**；KV 5,639,008 / 7,502 不变 |
 
 ### 长上下文 / 极限压测
 
 | 测试 | 结果 |
 |---|---|
-| needle 131K | PASS，TTFT 10.4 s |
-| needle 262K | PASS，TTFT 18.2–22.7 s |
-| needle 920K（命中 L2 层） | **PASS**，TTFT 220 s |
-| **2×920K 并发**（1.84M active tokens） | **2/2 PASS**，wall 553 s，HBM 余 ~5.5 GB |
-| **32×131K 并发**（3.93M active tokens ≈3.75×1M） | **32/32 PASS**，wall 314 s |
+| needle 131K | PASS |
+| needle 262K | PASS |
+| needle 920K（命中 L2 层） | PASS |
+| **2×920K 并发**（1.84M active tokens） | **2/2 PASS** |
+| **32×131K 并发**（3.93M active tokens ≈3.75×1M） | **32/32 PASS** |
 
 ### 精度（W8A8）
 
 | 数据集 | 结果 | 官方 baseline |
 |---|---:|---:|
-| GSM8K（50 题 / 100 题） | **50/50**；100 题 97–100/100 | — |
+| GSM8K（50 题 / 100 题） | **50/50**；100 题 96–100/100 | — |
 | **GPQA-Diamond**（198 题；thinking xhigh；无 token 预算；temp=1 / top_p=0.95） | **88.55%** | ≈ **86.9%** |
 
 → GPQA-Diamond 88.55% 不低于官方 ≈86.9%：**无精度损失**（含 `ssm-bf16` 与 DVA 压缩 KV）。
@@ -98,80 +108,47 @@ C19 `FULL_AND_PIECEWISE` + `max_prefill_cudagraph_capture_tokens=4096`。
 
 ## 部署栈
 
-- **基础**：PGO 镜像（CPython 3.12.13 PGO+LTO）+ vllm-ascend v0.34.0rc1 + 12 项源补丁
-  + C19 `FULL_AND_PIECEWISE` + `max_prefill=4096` + `--mamba-ssm-cache-dtype bfloat16`
-  + MTP5 + 1M / seqs32 / block768 / util0.88；
-- **DVA Phase-2b**：`QWEN4_QSA_DVA_OFFLOAD=1`、`DVA_GB=17`、`HBM_BLOCKS=800`、`KV_MODE=6`（HYB_K4V4）、
-  `GDN=864`、`PLE=512`、`SCRATCH_MB=640`；宿主 `vm.nr_hugepages=70656`；
-  上游 `ShabbyWhineYear/qwen4-ascend-dva-kv` 的 15 源补丁 + plugin + AscendC kernels + shim；
-- **vLLM 原生 KV offload**（L1-only）：`--kv-offloading-size 384`、`AscendOffloadingConnector`；
-  QSA-main L1 800 块（b<800）；补丁：plugin/config/connector/scheduler + fastpath；
-- **吞吐补丁集**（源级，可独立开关）：QSA rmsnorm_mrope persistent（#27093）、QSA compress persistent
-  （#27093，MIN_ROWS=24）、MoE GMM1 tensor_list（M5）、MoE gate_add 融合（TP2）、RG/shared 小 GEMM catlass（M6）、
-  HC glue v3 + hc_bs4、pair union sparse gen（#24626/#26204）、DVA gather v3/dense、GDN norm、routeA v3 等。
-  对应补丁脚本与二进制资产见 [`v0.34.0rc/patches/`](v0.34.0rc/patches/) 与
-  [`v0.34.0rc/assets/`](v0.34.0rc/assets/)。
-- **运行日志**：非 debug 态关闭自定义调试打印/日志、只保留原生 vllm/vllm-ascend 日志
-  （`apply_q4_quiet_logs.py` 安装 sitecustomize 过滤 `[q4-*]` 的 print 与 logger 记录；设 `Q4_DEBUG_LOG=1` 可临时恢复）。
+- **基础**：PGO 镜像（CPython 3.12.13 PGO+LTO 定制）+ vllm-ascend v0.34.0rc1 + 60+ 源补丁
+  + `FULL_AND_PIECEWISE`（`max_prefill_cudagraph_capture_tokens=4096`）
+  + `--kv-offloading-size 384` + DVA17（`QWEN4_QSA_KV_MODE=6`，L1 800 HBM blocks / L2 host WHT-4bit）
+  + MTP spec5 + `ssm-bf16`。
+- **补丁 / 资产**：`v0.34.0rc/patches/`（`apply_*.py`，`--apply/--status/--revert` 幂等）与
+  `v0.34.0rc/assets/`（AscendC / Triton 内核、wrapper、`.so`）。
+- **一键部署**：`v0.34.0rc/deploy.sh`（容量态）。
+- **配置**：`v0.34.0rc/configs/capacity/{start.sh, model.env.example, run_container.sh}`。
+
+**快速开始**（详见 [`v0.34.0rc/README.md`](v0.34.0rc/README.md)）：
+
+```bash
+git clone https://github.com/ShabbyWhineYear/qwen4-ascend-dva-kv.git
+git -C qwen4-ascend-dva-kv checkout 1df3094b6993
+bash v0.34.0rc/deploy.sh --mode capacity --qsa-src ./qwen4-ascend-dva-kv --ip <HOST_IP> --nic <NIC>
+```
+
+> 需要 `quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler-pgo` 镜像（或按指南 §2.2 自行构建）、
+> Qwen4-35B-A3B W8A8（ModelSlim）权重（含 **新 MTP 头**，见指南 §1.3）与 8×910B4 32GB 机器。
 
 ---
 
-## 版本指纹与硬件
+## 已实测否证（摘要，勿重复）
+- `enable_super_kernel` / `enable_static_kernel`：CANN TBE 报错；`enable_fused_mc2=2`（MegaMoe）−8.9% + 1M OOM；
+  `max_prefill_cudagraph_capture_tokens=8192` 无收益；DFlash2 草稿（AL 3.98、step 33.3 ms）更慢；
+  HC GEMV int8（v1–v5）、W8A8-GDN overlay、MegaMoe EP8、CJ-3/CJ-5、短折叠 device 动态、A4-merge 等。
+- **TTFT 专项（R15）**：关 prefill 捕获（C1）、cap1024+MC2 解耦（C1c）、H-prep-item-hoist、
+  DVA req-hoist、host-sync 诊断、**HC prefill A 包（H3u+H1a+H2a）** 等 —— 全部否证 / 归档。
+- 完整清单见 `v0.34.0rc/README.md §6` 与 `§7`。
 
-- 镜像：`quay.io/ascend/vllm-ascend:v0.34.0rc1-openeuler`（openEuler 24.03 SP4 / glibc 2.38 /
-  Python 3.12.13 / torch 2.10.0 / torch_npu 2.10.0.post7 / vLLM 0.34.0 / vllm-ascend 0.34.0rc1 /
-  CANN 9.3.0.P257）；PGO 版 `…-pgo`（libpython md5 `33d883bcc7210ea8ca34329f1c2f70f6`）。
-- HDK：26.2.RC1（driver 26.2.rc1 / firmware 9.2.0.2.200）。
-- 模型：Qwen4-35B-A3B W8A8 ModelSlim + **12-07 更新版新 MTP 头**
-  （`quant_model_weights-00020-of-00020.safetensors` md5 `a58fa4744df41e612701ab38c66a9189`；
-  旧头 md5 `5757d6f5…` 会使 AL 2.7、code/chat 慢 ~28%/17%）；1M 上下文。
+## 后续机会点
 
-## 快速开始
-
-1. 读 **[`v0.34.0rc/README.md`](v0.34.0rc/README.md)**（前置 → 基础栈 → DVA 分层 KV → native KV offload →
-   验证 → 回滚 → 否证清单）；
-   或直接 **一键部署**：`bash v0.34.0rc/deploy.sh --mode capacity --qsa-src ./qwen4-ascend-dva-kv --ip <HOST_IP> --nic <NIC>`。
-2. 用 [`v0.34.0rc/configs/capacity/`](v0.34.0rc/configs/capacity/) 的 `start.sh` / `model.env.example` /
-   `run_container.sh`（**IP 已脱敏为示例占位符**）；W8A8 权重的**量化配方**
-   （msmodelslim 26.1.0 + adapter：`qwen4_w8a8.yaml` 等）见 [`v0.34.0rc/quantization/`](v0.34.0rc/quantization/)；
-   [`v0.34.0rc/patches/`](v0.34.0rc/patches/) 是补丁脚本；[`v0.34.0rc/scripts/`](v0.34.0rc/scripts/)
-   是 bench / eval / smoke / 长上下文 / DVA 切换工具。
-3. 改任何源码或配置后清 `torch_compile_cache` 再重启（否则编译缓存错配）；
-   `available KV` 复算 `HBM_BLOCKS`（禁填 99999）。
-
----
-
-## 已实测否证（不要重复试）
-
-- 配置/系统类：`enable_super_kernel=true` / `enable_static_kernel=true`（CANN TBE / aicore 异常）、
-  `fused_mc2=2`（−8.9% 且 1M OOM）、`--renderer-num-workers 8`（prefill 慢 3×）、`weight_nz_mode=2`、
-  `HCCL_ALGO=NHR_V1`、`OMP_PROC_BIND=true`、MTP K7、DFlash2 Phase-1（AL 3.98、step 33.3 ms）、
-  外部 DRAM KV 池与 DVA17 不兼容、H3b/H3c 图桶、`batch 32768/65536`、`async off`、`lean v2` 等；
-- 容量线：L1↑（1300/1250/auto）、K1-512（C1 −2.5~−4% / bench −7~−8%）、GB34、外部池叠加 DVA17；
-- 算子/融合线：QSA fused projection、HC 部分融合 / combine_norm 行复用（#22538）、HC_GEMV int8、
-  W8A8-GDN overlay、GMM T1、GMM2 tensor_list、MoE gating/routing/unpermute 改写、C2a、C17 prep fusion、
-  多流重叠（CJ-3）、LIv2 短折叠（NPUGraph capture 冻结 host gate → needle 131K FAIL）、
-  dense fusion（单 kernel 丢 split-KV，长 vis 反慢）、pack 2D、batch-sharded sampling（HCCL all_to_all 抵消）、
-  AL num_spec 4/6 扫描等；
-- 方法学：数值门禁需全量 GSM50/100 + needle + safety + verify；性能对照须同窗/交错 A-B-A；
-  GEMV 类 tiling 收益要冷权重验证。
-
-更完整的逐项记录（含回滚与数据）见 `v0.34.0rc/README.md`。
-
-## 已知 headroom（下一步方向）
-
-- host 侧采样路径：`sample_tokens` ≈5.5–6.5 ms/step（占 wall 86%，host 接近关键路径）——
-  `compute_logits` 0.70–0.98 ms（其中 lm_head vocab TP all-gather 0.39–0.52 ms 最大单项）、
-  Rejection verify 1.25–1.50 ms、spec.propose 1.9–2.3 ms（ACL replay host launch 固有）；
-- GDN recurrent 重写、lm_head dispatch 融合（w8a8 2 op dispatch）、Rejection verify 减 launch、
-  #27093 子项（pack/GBSA prep/HC combine）、短折叠 device 动态重设计、pair multi-req、retention v2b 等。
+见 [`v0.34.0rc/NEXT-OPPORTUNITIES.md`](v0.34.0rc/NEXT-OPPORTUNITIES.md)（C1 250 / c4·c8 的剩余 gap、
+host 采样路径、GDN/MoE 深水、TTFT 大项等）。
 
 ## 引用与声明（摘要）
 
 - **ShabbyWhineYear/qwen4-ascend-dva-kv**（Apache-2.0，pin `1df3094b6993`）—— 容量态 DVA 分层 KV
-  （plugin/AscendC kernels/15 源补丁/shim）；**本仓库只引用并给出安装配置，不重分发其源码**。
+  （plugin / AscendC kernels / 源补丁 / shim）；**本仓库只引用并给出安装配置，不重分发其源码**。
 - **CJYLZS/vllm-ascend-deepseek-v41-a2**（pin `6472993`）—— 外部 DRAM 前缀池调研参考（与 DVA 不兼容，不启用）。
-- **MiniMax-AI/MFlashKV**（DVA 思路来源）、**RadixArk/Qwen4-35B-A3B-Dflash2**（DFlash2 草稿模型，未启用）、
+- **MiniMax-AI/MFlashKV**（DVA 思路来源）、**RadixArk/Qwen4-35B-A3B-Dflash2**（草稿模型，未启用）、
   **Qwen/Qwen4-35B-A3B**、**vLLM / vLLM-Ascend**、**GSM8K / GPQA** 数据集。
 - 完整声明、许可证与脱敏说明见 [`v0.34.0rc/THIRD_PARTY_NOTICES.md`](v0.34.0rc/THIRD_PARTY_NOTICES.md)。
 

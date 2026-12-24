@@ -337,6 +337,14 @@ python3 smoke_test.py http://127.0.0.1:8088 ; python3 gsm8k_smoke.py --n 50 ; py
 - `configs/capacity/`：`start.sh`（apply hook 顺序 + env）、`model.env.example`、`run_container.sh`。
 - `quantization/`：W8A8（ModelSlim）量化配方与 adapter。
 - `scripts/`：bench / eval / smoke / longctx / DVA 切换等（§5）。
+- **KV offload C 崩溃修复**（`patches/apply_q4_kvoff_c_l1_lookup_cap_fix.py`；`--apply/--status/--revert`）：
+  在 `get_num_new_matched_tokens` 调 `_lookup` 之前，用 L1 预算 `max(0, free-1)//blocks_per_chunk × tokens_per_chunk`
+  作为 `max_num_new_tokens` 上限传入 lookup。修复两个只在「32K/4K c32 + offload hit」出现的崩溃：
+  `KV offload C: QSA offload load dst block_id >= L1 limit 800` 与 `Chunk ... not found in cache`
+  （旧逻辑在 lookup 之后才按 free L1 截断 hit；Mamba 组在 `prefix_cache_retention_interval=0` 下只在 prompt 末边界存 state，
+  新边界无 state → `_prepare_load` assert；`free-1` 的 1 块来自 QSA_RAW CircularBuffer group0 的 `_claim_ring_block`
+  在 QSA-main external-hit 分配前先取 1 个 L1 块）。零额外 sync/copy；L1 不足时 lookup 返回 0 → 走重算 fallback；
+  复测 4 轮 restart→c16→c32（32K/4K 同 seed）全过、性能无回归。
 
 ### 4.4 关键 env 开关（`start.sh`；全部可 0/1 回退）
 `Q4_FAST_EXPERT_MASK=2`、`Q4_HC_TEXTGR=0`、`Q4_FAST_NGRAM=1`、`Q4_GDN_META_CACHE=1`、`Q4_FAST_GBSA_CNT=1`、
